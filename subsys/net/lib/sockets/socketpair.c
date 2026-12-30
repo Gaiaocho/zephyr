@@ -129,10 +129,10 @@ static inline size_t spair_read_avail(struct spair *spair)
 	return ring_buf_size_get(&spair->recv_q);
 }
 
-/** Swap two 32-bit integers */
-static inline void swap32(uint32_t *a, uint32_t *b)
+/** Swap two file descriptors */
+static inline void swap_fd(int *a, int *b)
 {
-	uint32_t c;
+	int c;
 
 	c = *b;
 	*b = *a;
@@ -328,7 +328,7 @@ int z_impl_zsock_socketpair(int family, int type, int proto, int *sv)
 	}
 
 	/* connect the two endpoints */
-	swap32(&obj[0]->remote, &obj[1]->remote);
+	swap_fd(&obj[0]->remote, &obj[1]->remote);
 
 	for (i = 0; i < 2; ++i) {
 		sv[i] = obj[i]->remote;
@@ -492,8 +492,10 @@ static ssize_t spair_write_common(void *obj, const void *buffer, size_t count, b
 			goto out;
 		}
 
-		for (int signaled = false, result = -1; !signaled;
-			result = -1) {
+		unsigned int signaled = 0U;
+
+		while (signaled == 0U) {
+			int result = -1;
 
 			struct k_poll_event events[] = {
 				K_POLL_EVENT_INITIALIZER(
@@ -686,8 +688,10 @@ static ssize_t spair_read_common(void *obj, void *buffer, size_t count, bool don
 			goto out;
 		}
 
-		for (int signaled = false, result = -1; !signaled;
-			result = -1) {
+		unsigned int signaled = 0U;
+
+		while (signaled == 0U) {
+			int result = -1;
 
 			struct k_poll_event events[] = {
 				K_POLL_EVENT_INITIALIZER(
@@ -843,7 +847,7 @@ static int spair_poll_update_ctx(struct spair *const obj,
 				 struct k_poll_event **pev)
 {
 	int res;
-	int signaled;
+	unsigned int signaled;
 	int result;
 	struct spair *remote = NULL;
 	bool have_remote_sem = false;
@@ -873,7 +877,7 @@ static int spair_poll_update_ctx(struct spair *const obj,
 		}
 
 		/* check to see if op was canceled */
-		signaled = false;
+		signaled = 0U;
 		k_poll_signal_check(&remote->writeable, &signaled, &result);
 		if (signaled) {
 			/* Cannot be SPAIR_SIG_DATA, because
@@ -900,7 +904,7 @@ pollout_done:
 		}
 
 		/* check to see if op was canceled */
-		signaled = false;
+		signaled = 0U;
 		k_poll_signal_check(&obj->readable, &signaled, &result);
 		if (signaled) {
 			/* Cannot be SPAIR_SIG_DATA, because
@@ -1084,11 +1088,16 @@ static ssize_t spair_sendto(void *obj, const void *buf, size_t len,
 			    int flags, const struct net_sockaddr *dest_addr,
 			    net_socklen_t addrlen)
 {
-	ARG_UNUSED(flags);
 	ARG_UNUSED(dest_addr);
 	ARG_UNUSED(addrlen);
 
-	return spair_write(obj, buf, len);
+	if ((flags & ~ZSOCK_MSG_DONTWAIT) != 0) {
+		errno = EOPNOTSUPP;
+		return -1;
+	}
+
+	return spair_write_common(obj, buf, len,
+				  (flags & ZSOCK_MSG_DONTWAIT) != 0);
 }
 
 static ssize_t spair_sendmsg(void *obj, const struct net_msghdr *msg,
@@ -1255,9 +1264,12 @@ static ssize_t spair_recvfrom(void *obj, void *buf, size_t max_len,
 			      int flags, struct net_sockaddr *src_addr,
 			      net_socklen_t *addrlen)
 {
-	(void)flags;
 	(void)src_addr;
-	(void)addrlen;
+
+	if ((flags & ~ZSOCK_MSG_DONTWAIT) != 0) {
+		errno = EOPNOTSUPP;
+		return -1;
+	}
 
 	if (addrlen != NULL) {
 		/* Protocol (PF_UNIX) does not support addressing with connected
@@ -1272,20 +1284,54 @@ static ssize_t spair_recvfrom(void *obj, void *buf, size_t max_len,
 		*addrlen = 0;
 	}
 
-	return spair_read(obj, buf, max_len);
+	return spair_read_common(obj, buf, max_len,
+				 (flags & ZSOCK_MSG_DONTWAIT) != 0);
+}
+
+static int spair_get_int_opt(void *optval, net_socklen_t *optlen, int value)
+{
+	if (optval == NULL) {
+		errno = EFAULT;
+		return -1;
+	}
+
+	if (optlen == NULL || *optlen != sizeof(int)) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	*(int *)optval = value;
+
+	return 0;
 }
 
 static int spair_getsockopt(void *obj, int level, int optname,
 			    void *optval, net_socklen_t *optlen)
 {
 	ARG_UNUSED(obj);
-	ARG_UNUSED(level);
-	ARG_UNUSED(optname);
-	ARG_UNUSED(optval);
-	ARG_UNUSED(optlen);
 
-	errno = ENOPROTOOPT;
-	return -1;
+	if (level != ZSOCK_SOL_SOCKET) {
+		errno = ENOPROTOOPT;
+		return -1;
+	}
+
+	switch (optname) {
+	case ZSOCK_SO_TYPE:
+		return spair_get_int_opt(optval, optlen, NET_SOCK_STREAM);
+
+	case ZSOCK_SO_ERROR:
+		return spair_get_int_opt(optval, optlen, 0);
+
+	case ZSOCK_SO_PROTOCOL:
+		return spair_get_int_opt(optval, optlen, 0);
+
+	case ZSOCK_SO_DOMAIN:
+		return spair_get_int_opt(optval, optlen, NET_AF_UNIX);
+
+	default:
+		errno = ENOPROTOOPT;
+		return -1;
+	}
 }
 
 static int spair_setsockopt(void *obj, int level, int optname,

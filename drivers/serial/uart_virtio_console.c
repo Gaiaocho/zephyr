@@ -350,6 +350,8 @@ static void virtconsole_control_recv_cb(void *priv, uint32_t len)
 #endif
 static int virtconsole_poll_in(const struct device *dev, unsigned char *c)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct virtconsole_data *data = dev->data;
 	int ready = -1;
 	int port = 0;
@@ -395,6 +397,8 @@ static int virtconsole_poll_in(const struct device *dev, unsigned char *c)
 
 static void virtconsole_poll_out(const struct device *dev, unsigned char c)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct virtconsole_config *config = dev->config;
 	struct virtconsole_data *data = dev->data;
 
@@ -438,6 +442,8 @@ static void virtconsole_poll_out(const struct device *dev, unsigned char c)
 #ifdef CONFIG_UART_INTERRUPT_DRIVEN
 static int virtconsole_fifo_fill(const struct device *dev, const uint8_t *tx_data, int size)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	int i = 0;
 
 	for (; i < size; i++) {
@@ -447,6 +453,8 @@ static int virtconsole_fifo_fill(const struct device *dev, const uint8_t *tx_dat
 }
 static int virtconsole_fifo_read(const struct device *dev, uint8_t *rx_data, const int size)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	int i = 0;
 
 	for (; i < size; i++) {
@@ -458,6 +466,8 @@ static int virtconsole_fifo_read(const struct device *dev, uint8_t *rx_data, con
 }
 static void virtconsole_irq_tx_enable(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	/* Only need to invoke the callback */
 	struct virtconsole_data *data = dev->data;
 
@@ -477,6 +487,8 @@ static int virtconsole_irq_tx_complete(const struct device *dev)
 }
 static void virtconsole_irq_rx_enable(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct virtconsole_data *data = dev->data;
 
 	/* Start receiving characters immediately */
@@ -488,6 +500,8 @@ static void virtconsole_irq_rx_enable(const struct device *dev)
 }
 static int virtconsole_irq_rx_ready(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct virtconsole_data *data = dev->data;
 
 	/* True if any port has characters ready to read */
@@ -495,11 +509,15 @@ static int virtconsole_irq_rx_ready(const struct device *dev)
 }
 static int virtconsole_irq_is_pending(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	return virtconsole_irq_rx_ready(dev);
 }
 static void virtconsole_irq_callback_set(const struct device *dev, uart_irq_callback_user_data_t cb,
 					 void *user_data)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct virtconsole_data *data = dev->data;
 
 	data->irq_cb = cb;
@@ -509,6 +527,8 @@ static void virtconsole_irq_callback_set(const struct device *dev, uart_irq_call
 
 static int virtconsole_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct virtconsole_config *config = dev->config;
 	struct virtconsole_data *data = dev->data;
 
@@ -545,22 +565,26 @@ static int virtconsole_init(const struct device *dev)
 			multiport = false;
 			LOG_WRN("could not enable multiport feature");
 		}
-		if (virtio_commit_feature_bits(config->vdev)) {
-			multiport = false;
-			LOG_WRN("could not commit feature bits; disabling multiport feature");
-		} else {
-			n_queues = (sys_le16_to_cpu(data->virtio_devcfg->max_nr_ports) + 1) * 2;
-			/* ports beyond VIRTIO_CONSOLE_MAX_PORTS are not used */
-			n_queues = MIN(n_queues, VIRTIO_CONSOLE_NUM_VIRTQUEUES);
-		}
 	}
-	if (!multiport) {
+#endif
+	int ret = virtio_commit_feature_bits(config->vdev);
+
+	if (ret) {
+		LOG_ERR("could not commit feature bits");
+		return ret;
+	}
+#ifdef CONFIG_UART_VIRTIO_CONSOLE_F_MULTIPORT
+	if (multiport) {
+		n_queues = (sys_le16_to_cpu(data->virtio_devcfg->max_nr_ports) + 1) * 2;
+		/* ports beyond VIRTIO_CONSOLE_MAX_PORTS are not used */
+		n_queues = MIN(n_queues, VIRTIO_CONSOLE_NUM_VIRTQUEUES);
+	} else {
 		/* If the multiport feature is off, use the default */
 		data->n_console_ports = 1;
 		data->console_ports = 1; /* Enable port 0 */
 	}
 #endif
-	int ret = virtio_init_virtqueues(config->vdev, data->vqs, n_queues);
+	ret = virtio_init_virtqueues(config->vdev, data->vqs, n_queues);
 
 	if (ret) {
 		LOG_ERR("error initializing virtqueues!");

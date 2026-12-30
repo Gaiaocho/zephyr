@@ -1448,6 +1448,15 @@ struct bt_bap_unicast_group_param {
 	 */
 	uint8_t packing;
 
+	/**
+	 * @brief Worst-case Sleep Clock Accuracy.
+	 *
+	 * Shall be worst case sleep clock accuracy of all the peripherals.
+	 * If unknown for the peripherals, this shall be set to @ref BT_GAP_SCA_UNKNOWN
+	 * see Core Spec v6.3 vol.4 part E 7.8.97.
+	 */
+	enum bt_gap_sca sca;
+
 #if defined(CONFIG_BT_ISO_TEST_PARAMS) || defined(__DOXYGEN__)
 	/**
 	 * @brief Central to Peripheral flush timeout
@@ -1632,6 +1641,9 @@ struct bt_bap_unicast_group_info {
 	 * @ref BT_ISO_PACKING_SEQUENTIAL or @ref BT_ISO_PACKING_INTERLEAVED.
 	 */
 	uint8_t packing;
+
+	/** @brief Worst-case Sleep Clock Accuracy of the group */
+	enum bt_gap_sca sca;
 
 	/**
 	 * @brief Whether any stream in the group has been connected
@@ -2605,6 +2617,7 @@ int bt_bap_scan_delegator_register(struct bt_bap_scan_delegator_cb *cb);
  * @retval 0 Success
  * @retval -EALREADY Already unregistering
  * @retval -EAGAIN Not registered
+ * @retval -EBUSY The stack is calling back for an attribute of the service in another thread
  */
 int bt_bap_scan_delegator_unregister(void);
 
@@ -2889,6 +2902,7 @@ struct bt_bap_broadcast_assistant_cb {
  *
  * @retval 0 Success
  * @retval -EINVAL @p conn is NULL, does not conform to security requirements
+ * @retval -EAGAIN Not possible to allocate client context right now. Try again.
  * @retval -EBUSY Another operation is already in progress for this @p conn
  * @retval -ENOTCONN @p conn is not connected
  * @retval -ENOMEM Could not allocate memory for the request

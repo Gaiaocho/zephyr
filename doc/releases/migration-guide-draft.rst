@@ -28,6 +28,12 @@ Common
   :file:`scripts/footprint/size_report.py`, :file:`scripts/footprint/compare_footprint.py`, and
   :file:`scripts/kconfig/diffconfig.py`, respectively. Users must update their invocations.
 
+* :c:func:`sys_hash32_murmur3` now handles trailing bytes correctly. Hash values can change for
+  inputs whose lengths are not multiples of four. Applications that persist these hashes must
+  migrate or rebuild them. This includes the ZMS settings backend when
+  :kconfig:option:`CONFIG_SYS_HASH_FUNC32_CHOICE_MURMUR3` is selected: export existing settings
+  before updating and restore them into freshly initialized settings storage afterward.
+
 Build System
 ************
 
@@ -69,6 +75,11 @@ Kernel
 
 Boards
 ******
+
+* Renesas RA8 Cortex-M85 cores now enable cache management by default. To keep this change
+  from turning on the data cache, RA8E1, RA8M1, and RA8T1 now disable it by default.
+  Applications that rely on the data cache on these three series must set
+  :kconfig:option:`CONFIG_DCACHE` to ``y``.
 
 * RW610 and RW612 SoCs using the default ``clock_init()`` now apply SVC
   voltage settings on cold boot and PM3 recovery. Applications or board code
@@ -217,6 +228,33 @@ Boards
   so the shield that uses one enables it. An application that reached ``i2c2``
   or ``spi0`` without a shield needs an overlay setting their ``status``.
 
+* The RAKwireless ``rak11160`` board is renamed to :zephyr:board:`rak11162`. It
+  was named after the WisDuo stamp module it carries rather than the board it
+  describes, which is the RAK11162 WisBlock Core Module. The other carrier for
+  the same module is the new :zephyr:board:`rak11161` Breakout Board.
+  :file:`boards/deprecated.cmake` keeps ``-b rak11160`` working with a warning,
+  but out-of-tree code testing ``CONFIG_BOARD_RAK11160`` must switch to
+  ``CONFIG_BOARD_RAK11162``.
+
+* :zephyr:board:`rak11162` no longer defines ``led0``. LED1 and LED2 are
+  WisBlock connector pins reaching LEDs on the base board rather than on the
+  module. Applications that relied on the alias, such as
+  :zephyr:code-sample:`blinky`, need an overlay naming the LEDs of the base
+  board in use.
+
+* On :zephyr:board:`rak11162` the WisBlock I2C1 and SPI buses are no longer
+  enabled by default. They are connector signals with no device on the module,
+  so the shield that uses one enables it. An application that reached ``i2c2``
+  or ``spi1`` without a shield needs an overlay setting their ``status``.
+
+* On :zephyr:board:`rak11162` the console moved from ``usart1`` to ``usart2``.
+  USART1 is the module's internal link to the ESP8684 co-processor and reaches
+  no module pin. The ESP-AT node on that bus is renamed from ``espc2`` to
+  ``esp-at`` and gains the node label ``wifi``, and the ``esp8684_enable``
+  regulator is gone: the pin it held is now the ``power-gpios`` of the ESP-AT
+  node. An overlay still naming ``espc2`` adds a second node instead of
+  extending the existing one.
+
 * The Espressif SoC family is renamed from ``espressif_esp32`` to ``espressif``. The
   :kconfig:option:`CONFIG_SOC_FAMILY` string is now ``"espressif"`` and the family option is
   :kconfig:option:`CONFIG_SOC_FAMILY_ESPRESSIF`. ``CONFIG_SOC_FAMILY_ESPRESSIF_ESP32`` is still set
@@ -267,6 +305,35 @@ Boards
   ``Kconfig.defconfig`` files must drop their ``choice SPIRAM_TYPE`` overrides. The flash size
   comes from the ``zephyr,flash`` devicetree node.
 
+* The shared Espressif partition tables in :file:`dts/vendor/espressif` have a new layout. The
+  slot partitions keep their offsets and sizes, so application images are unaffected, but data
+  that a device already keeps in flash is not found, or is lost, after an update:
+
+  * ``sys_partition`` shrinks from 64 kB to 8 kB and moves from ``0x10000`` to ``0x1e000``.
+    eFuse data kept in flash with
+    :kconfig:option:`CONFIG_SOC_FAMILY_ESPRESSIF_EFUSE_VIRTUAL_KEEP_IN_FLASH` is read from the new
+    offset, so a device updated in place starts again from the real eFuse values.
+  * ``boot_partition`` grows up to ``sys_partition``: 120 kB at ``0x0``, 116 kB at ``0x1000``
+    and 112 kB at ``0x2000``.
+  * ``storage_partition`` keeps its offset and grows from 192 kB to 256 kB. Data written with the
+    old size does not survive the change: a LittleFS volume fails to mount with ``-EINVAL`` and is
+    formatted unless ``FS_MOUNT_FLAG_NO_FORMAT`` is set, and ZMS loses its older entries once its
+    sectors have wrapped. To keep existing data, restore the old size in a board overlay, keeping
+    the offset of the table in use, for example on a 4 MB flash:
+
+    .. code-block:: devicetree
+
+       &storage_partition {
+               reg = <0x3b0000 DT_SIZE_K(192)>;
+       };
+
+  * ``coredump_partition`` grows from 4 kB to 64 kB and moves to the last 64 kB of flash, for
+    example from ``0x3ff000`` to ``0x3f0000`` on a 4 MB flash. A core dump stored with the old
+    layout is not found.
+
+  Out-of-tree overlays that refer to these partitions by node name, such as ``partition@10000``,
+  or that assume the old partition sizes, must be updated.
+
 * On LiteX SoCs, :kconfig:option:`CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC` no longer falls back to the
   CPU ``clock-frequency`` when ``/cpus`` has no ``timebase-frequency``. Out-of-tree boards must
   set ``timebase-frequency`` on the ``/cpus`` node. (:github:`124446`)
@@ -308,6 +375,35 @@ Boards
 * The STM32N6 non-secure address range overlay :file:`st/n6/stm32n657X0_ns.dtsi` is renamed to
   :file:`st/n6/stm32n6_ns.dtsi`, since it only remaps peripheral and internal RAM ranges that are
   common to the whole STM32N6 family. Out-of-tree boards including it must update their include.
+
+* The following board name aliases, deprecated in v4.4, have been removed. Build for the board
+  target the alias used to redirect to instead:
+
+  * ``esp32s3_devkitm/esp32s3/procpu`` → ``esp32s3_devkitc/esp32s3/procpu``
+  * ``esp32s3_devkitm/esp32s3/appcpu`` → ``esp32s3_devkitc/esp32s3/appcpu``
+  * ``fvp_base_revc_2xaemv8a`` → ``fvp_base_revc_2xaem/v8a``
+  * ``fvp_base_revc_2xaemv8a/fvp_base_revc_2xaemv8a/smp`` → ``fvp_base_revc_2xaem/v8a/smp``
+  * ``fvp_base_revc_2xaemv8a/fvp_base_revc_2xaemv8a/smp/ns`` → ``fvp_base_revc_2xaem/v8a/smp/ns``
+  * ``ubx_evk_iris_w1_fidelex/rw612`` → ``ubx_evk_iris_w1@fidelix/rw612``
+  * ``weact_stm32h5_core`` → ``weact_stm32h562_core``
+
+* The in-tree Infineon boards now select the mode of a Serial Communication Block (SCB) by
+  enabling one of its mode children, :dtcompatible:`infineon,scb-uart`,
+  :dtcompatible:`infineon,scb-i2c` or :dtcompatible:`infineon,scb-spi`, instead of overriding
+  ``compatible`` on the SCB node. The boards' labels, such as ``uart3`` or ``i2c0``, now name the
+  child that holds the mode configuration, and so do the chosen nodes that use them. Application
+  overlays that reference the SCB node directly must be updated:
+
+  * Properties of the mode, such as ``current-speed``, ``pinctrl-0``, ``clocks`` or ``dmas``,
+    go on the board's label or on the child (``&scb3_uart``), not on ``&scb3``.
+  * Enable the child, not the SCB node: ``&scb3_uart { status = "okay"; };``.
+  * Do not give ``&scb3`` a board label that now belongs to the child, as in
+    ``uart3: &scb3 { ... };``.
+  * Do not override ``compatible`` on an SCB whose mode child the board already enables. To use
+    that SCB in another mode, disable the board's child and enable the one for the other mode.
+
+  The drivers report an enabled SCB without an enabled mode child, ``clocks`` or ``dmas`` on an
+  SCB node, and a legacy compatible on an SCB with an enabled child at build time.
 
 Device Drivers and Devicetree
 *****************************
@@ -454,8 +550,24 @@ Display
   the ili9881c, this should be set to ``"rtkapplcdms02001be"``. For the ili9806e, it
   should be set to ``"rtkmipilcdb00000be"``.
 
+* :dtcompatible:`chipone,co5300` nodes on an SPI or MSPI bus must change ``pixel-format`` from
+  ``"rgb565"`` to ``"rgb565x"``. On these buses the driver sends the pixel bytes as stored and the
+  panel takes the high byte first, so it now reports ``PIXEL_FORMAT_RGB_565X`` instead of
+  ``PIXEL_FORMAT_RGB_565``. Applications that swapped the bytes themselves, for example with
+  :kconfig:option:`CONFIG_LV_COLOR_16_SWAP`, must stop doing so.
+
 * The ``enum display_pixel_format`` type has been removed and display pixel formats are now typed
   as ``pixel_format_t``.
+
+* Display pixel formats are now the FourCC pixel format identifiers shared with the video
+  subsystem, defined in :zephyr_file:`include/zephyr/pixel/format_defs.h`. The
+  ``PIXEL_FORMAT_*`` names and ``DISPLAY_BITS_PER_PIXEL()`` are kept for compatibility and
+  now expand to ``PIX_FMT_*`` values and to ``PIX_FMT_BITS_PER_PIXEL()``; new code should use the
+  ``PIX_FMT_*`` names directly. The values are no longer single bits, so code combining or
+  testing formats with bitwise operators, or iterating over bit positions, must be rewritten.
+  Note that the display names describe the components from the most significant bit while the
+  ``PIX_FMT_*`` names describe them in memory order, so for instance ``PIXEL_FORMAT_RGB_888`` is
+  ``PIX_FMT_BGR24`` and ``PIXEL_FORMAT_ARGB_8888`` is ``PIX_FMT_BGRA32``.
 
 * :c:member:`display_capabilities.supported_pixel_formats` is no longer a bitmask but a pointer
   to a zero-terminated, constant table of ``pixel_format_t`` with static storage duration.
@@ -468,6 +580,73 @@ Display
   only updates the current pixel format while the helper is converting. Drivers using the color
   dithering helper must add ``COLOR_DITHER_SUPPORTED_FORMATS`` to their supported pixel format
   table, before the terminating ``0``.
+
+* The ``PANEL_PIXEL_FORMAT_*`` macros have been removed from
+  :zephyr_file:`include/zephyr/dt-bindings/display/panel.h`, and the ``pixel-format``,
+  ``input-pixel-format`` and ``output-pixel-format`` devicetree properties of display bindings
+  changed from ``int`` to ``string`` except for MIPI-DSI panels whose bindings remain ``int``.
+  The value is the lowercase suffix of the matching ``PIX_FMT_*`` definition.
+
+  Drivers read ``pixel-format`` with ``PIX_FMT_DT()`` or ``PIX_FMT_DT_INST()``, and other pixel
+  format properties with ``PIX_FMT_DT_PROP()`` or ``PIX_FMT_DT_INST_PROP()``, instead of
+  ``DT_PROP()`` or ``DT_INST_PROP()``.
+
+  The table below maps each removed ``PANEL_PIXEL_FORMAT_*`` macro to its string value:
+
+  .. list-table::
+     :header-rows: 1
+
+     * - Removed macro
+       - Devicetree string
+     * - ``PANEL_PIXEL_FORMAT_RGB_888``
+       - ``"bgr24"``
+     * - ``PANEL_PIXEL_FORMAT_MONO01``
+       - ``"mono01"``
+     * - ``PANEL_PIXEL_FORMAT_MONO10``
+       - ``"mono10"``
+     * - ``PANEL_PIXEL_FORMAT_ARGB_8888``
+       - ``"bgra32"``
+     * - ``PANEL_PIXEL_FORMAT_RGB_565``
+       - ``"rgb565"``
+     * - ``PANEL_PIXEL_FORMAT_RGB_565X``
+       - ``"rgb565x"``
+     * - ``PANEL_PIXEL_FORMAT_L_8``
+       - ``"grey"``
+     * - ``PANEL_PIXEL_FORMAT_AL_88``
+       - ``"al88"``
+     * - ``PANEL_PIXEL_FORMAT_XRGB_8888``
+       - ``"bgrx32"``
+     * - ``PANEL_PIXEL_FORMAT_BGR_888``
+       - ``"rgb24"``
+     * - ``PANEL_PIXEL_FORMAT_ABGR_8888``
+       - ``"rgba32"``
+     * - ``PANEL_PIXEL_FORMAT_RGBA_8888``
+       - ``"abgr32"``
+     * - ``PANEL_PIXEL_FORMAT_BGRA_8888``
+       - ``"argb32"``
+     * - ``PANEL_PIXEL_FORMAT_I_4``
+       - ``"i4"``
+     * - ``PANEL_PIXEL_FORMAT_L_4``
+       - ``"l4"``
+     * - ``PANEL_PIXEL_FORMAT_YUYV``
+       - ``"yuyv"``
+     * - ``PANEL_PIXEL_FORMAT_NV12``
+       - ``"nv12"``
+
+* The ``chunk-size`` property of :dtcompatible:`chipone,co5300` on the MSPI bus is removed. The
+  driver splits long data by the ``packet-data-limit`` property of the MSPI controller, so set
+  that property on the controller node instead. Without it the data is no longer split.
+
+DMA
+===
+
+* The STM32 DMA drivers (:dtcompatible:`st,stm32-dma-v1`, :dtcompatible:`st,stm32-dma-v2`,
+  :dtcompatible:`st,stm32-dma-v2bis`, :dtcompatible:`st,stm32u5-dma` and
+  :dtcompatible:`st,stm32-bdma`) no longer start the transfer in :c:func:`dma_reload`, which now
+  only reprograms the source and destination addresses and the size. Call :c:func:`dma_start`
+  after :c:func:`dma_reload` to run the reloaded transfer, as with most other DMA drivers. Code
+  that relied on :c:func:`dma_reload` starting the transfer no longer transfers anything and
+  waits for a completion callback that never comes.
 
 Entropy
 =======
@@ -517,6 +696,13 @@ Ethernet
   has not called :c:func:`net_pkt_set_rx_timestamping`. Out-of-tree Ethernet drivers that
   only populate ``pkt->timestamp`` must set the flag, or gPTP will not synchronize.
 
+* :c:macro:`NET_REQUEST_ETHERNET_SET_MAC_ADDRESS` is no longer rejected while the interface is
+  administratively up, only while it is running. The ``set_config()`` callback with
+  ``ETHERNET_CONFIG_TYPE_MAC_ADDRESS`` can therefore now be called while the driver is started.
+  Out-of-tree Ethernet drivers that only apply the MAC address when they are started must reject
+  the request themselves, for example with ``-EACCES`` if the interface is administratively up.
+  (:github:`128754`)
+
 Flash
 =====
 
@@ -554,6 +740,48 @@ GPIO
   ``GPIO_INT_WAKEUP`` must enable :kconfig:option:`CONFIG_WUC`,
   otherwise the interrupt configuration returns ``-ENOTSUP``.
 
+Hardware Information
+====================
+
+* On TI MSPM0, MSPM33C and AM13E SoCs, :c:func:`hwinfo_get_device_id` now returns the 12 bytes
+  of the TRACEID, DEVICEID and USERID factory registers, each in big-endian order, with the
+  per-device TRACEID first. It previously returned a 16-byte structure in which the TRACEID
+  followed the part number. Values derived from the device ID, such as USB serial numbers or
+  MAC addresses, change on these SoCs, and secure storage entries encrypted with
+  :kconfig:option:`CONFIG_SECURE_STORAGE_ITS_TRANSFORM_AEAD_KEY_PROVIDER_DEVICE_ID_HASH` can no
+  longer be read.
+
+I2C
+===
+
+* The devicetree compatible ``infineon,i2c`` is deprecated and will be removed in a future
+  release. A board selected I2C mode on an Infineon Serial Communication Block (SCB) by
+  overriding ``compatible`` on the SCB node, which dropped the SCB's own compatible and the IP
+  revision alongside it. The mode is now a child node of the SCB, with compatible
+  :dtcompatible:`infineon,scb-i2c`, and the SoC devicetrees provide one on every SCB. Enable
+  the child instead of overriding the compatible:
+
+  .. code-block:: devicetree
+
+     /* Before */
+     i2c3: &scb3 {
+             compatible = "infineon,i2c";
+             clock-frequency = <I2C_BITRATE_STANDARD>;
+             status = "okay";
+     };
+
+     /* After */
+     i2c3: &scb3_i2c {
+             clock-frequency = <I2C_BITRATE_STANDARD>;
+             status = "okay";
+     };
+
+  ``infineon,scb-i2c`` is only accepted on a child of an SCB, and only one mode child of an SCB
+  may be enabled, since the block is a single piece of hardware. The drivers check both at build
+  time. A board that still uses ``infineon,i2c`` gets a build warning. Anything keyed off
+  :kconfig:option:`DT_HAS_INFINEON_I2C_ENABLED` must use
+  :kconfig:option:`DT_HAS_INFINEON_SCB_I2C_ENABLED` instead.
+
 I2S
 ===
 
@@ -579,6 +807,43 @@ I2S
 * The :zephyr:board:`litex_vexriscv` I2S nodes are now ``i2s_rx0: i2s@e000a800`` and
   ``i2s_tx0: i2s@e000b000``, replacing the ``i2s_rx`` and ``i2s_tx`` node labels and node
   names. Use the new labels with :c:macro:`DEVICE_DT_GET` instead of the old device names.
+
+I3C
+===
+
+* I3C controller drivers should define their devices with
+  :c:macro:`I3C_CONTROLLER_DT_INST_DEFINE` or :c:macro:`I3C_CONTROLLER_DT_DEFINE` (or their
+  ``_DEINIT_`` variants) instead of :c:macro:`DEVICE_DT_INST_DEFINE` or
+  :c:macro:`DEVICE_DT_DEFINE`. When :kconfig:option:`CONFIG_I2C_STATS` is enabled, an I2C
+  transfer through a controller defined with :c:macro:`DEVICE_DT_INST_DEFINE` or
+  :c:macro:`DEVICE_DT_DEFINE` writes the I2C statistics past its device state, into the memory
+  that follows it. The in-tree I3C controller drivers have been converted.
+
+Input
+=====
+
+* The ``timeout`` parameter has been removed from :c:func:`input_report_key`,
+  :c:func:`input_report_rel`, :c:func:`input_report_abs`, and
+  :c:func:`input_touchscreen_report_pos`. These helpers now default to :c:macro:`K_FOREVER`.
+  Callers that require an explicit timeout must use :c:func:`input_report`.
+
+* Synchronization is now reported as a separate event (:c:macro:`INPUT_EV_SYN` with code
+  :c:macro:`INPUT_SYN_REPORT`) instead of a ``sync`` field on :c:struct:`input_event`:
+
+  * The ``sync`` field has been removed from :c:struct:`input_event`. Callbacks that wait for
+    synchronization must check ``evt->type == INPUT_EV_SYN && evt->code == INPUT_SYN_REPORT``,
+    and callbacks that switch on ``evt->code`` must check ``evt->type`` first because
+    :c:macro:`INPUT_SYN_REPORT` shares numeric value ``0`` with codes such as
+    :c:macro:`INPUT_ABS_X` and :c:macro:`INPUT_REL_X`.
+  * The ``sync`` parameter has been removed from :c:func:`input_report`,
+    :c:func:`input_report_key`, :c:func:`input_report_rel`, and :c:func:`input_report_abs`.
+    Drivers must call :c:func:`input_sync` after reporting a batch of events, and input drivers
+    with a device data structure must place :c:struct:`input_common_data` as its first member so
+    that :c:func:`input_sync` can automatically skip emitting a sync event when no event has been
+    reported since the last sync. Applications that only use single-event inputs such as buttons
+    can disable :kconfig:option:`CONFIG_INPUT_SYNC` to make :c:func:`input_sync` a no-op.
+  * In the input shell, ``input report`` no longer accepts the optional ``[sync]`` argument; use
+    the new ``input sync`` command instead. The event dump log no longer prints a ``SYN`` column.
 
 Interrupt Controllers
 =====================
@@ -645,6 +910,22 @@ Interrupt Controllers
   the capacity available to later requests, and retrying the same EventIDs returns ``-EBUSY``.
   Published indirect Device table pages also remain reserved after failed device setup.
 
+LoRa
+====
+
+* The native SX126x driver no longer puts the radio to sleep on its own, and
+  ``CONFIG_LORA_SX126X_NATIVE_SLEEP`` has been removed. The radio now sleeps between operations
+  through :ref:`device runtime power management <pm-device-runtime>`, which the driver enables
+  on the radio. Applications that relied on the radio sleeping must set
+  :kconfig:option:`CONFIG_PM_DEVICE` and :kconfig:option:`CONFIG_PM_DEVICE_RUNTIME`, otherwise
+  the radio stays in standby. System-managed device power management alone is not enough: it
+  no longer acts on the radio, RF switch GPIOs included. Setting
+  :kconfig:option:`CONFIG_PM_DEVICE_RUNTIME` also changes the default of
+  :kconfig:option:`CONFIG_PM_DEVICE_SYSTEM_MANAGED` to ``n``.
+  Applications that disabled the removed option to keep the radio in standby need no change
+  unless they use device runtime power management, in which case they can hold a reference on
+  the radio with :c:func:`pm_device_runtime_get`.
+
 MFD
 ===
 
@@ -698,6 +979,70 @@ Modem
   :c:macro:`MODEM_CELLULAR_COMMON_BAUDRATE_CHAT_SCRIPT` to define the standard baudrate script.
   (:github:`122583`)
 
+NXP
+===
+
+* The NXP MCXW23 boards ``frdm_mcxw23`` and ``mcxw23_evk`` now build a secure image by default,
+  instead of the single non-secure image they built previously. MCXW235/MCXW236 support
+  a secure/non-secure address alias split like the rest of the MCXW family, and every other
+  TrustZone-capable board in this tree already builds secure by default with an explicit ``ns``
+  variant for the non-secure image; these two boards were the exception. ``west build -b
+  frdm_mcxw23`` (and ``mcxw23_evk``) now produces an image using a new dedicated secure composer
+  DTSI (``nxp_mcxw236.dtsi``, ``peripheral@50000000``) instead of the non-secure one (
+  ``nxp_mcxw236_ns.dtsi``, ``peripheral@40000000``) it used before; build
+  ``frdm_mcxw23/mcxw236/ns`` (or ``mcxw23_evk/mcxw236/ns``) to get the previous non-secure
+  addressing. The flash/RAM partition layout is unchanged either way, so the ``ns`` variant is not
+  a reduced counterpart to the secure image, just the same single-image build compiled against the
+  other address alias. (:github:`120601`)
+
+* The NXP MCXW2xx series gained a dedicated composer DTSI pair for MCXW235 (``nxp_mcxw235.dtsi``/
+  ``nxp_mcxw235_ns.dtsi``), a real silicon part that previously had no Zephyr representation. New
+  ``SOC_PART_NUMBER`` Kconfig entries were also added for the AIHNAR/AIUKAR/BIUKAR package suffixes
+  of both MCXW235 and MCXW236 (only BIHNAR previously had an entry for each). (:github:`120601`)
+
+* The NXP MCXW7xx per-part composer DTSI files were renamed to match their HAL part number, and
+  gained siblings for real order codes that previously had no Zephyr representation. Out-of-tree
+  boards that include the old files directly must update their includes. (:github:`120601`)
+
+  ========================  ========================================
+  Old file                  New file(s)
+  ========================  ========================================
+  ``nxp_mcxw70.dtsi``        ``nxp_mcxw70ac.dtsi``, plus new
+                             ``nxp_mcxw70aa.dtsi``/``nxp_mcxw70ad.dtsi``
+  ``nxp_mcxw70_ns.dtsi``     ``nxp_mcxw70ac_ns.dtsi``, plus new
+                             ``nxp_mcxw70aa_ns.dtsi``/``nxp_mcxw70ad_ns.dtsi``
+  ``nxp_mcxw71.dtsi``        ``nxp_mcxw716c.dtsi``, plus new
+                             ``nxp_mcxw716a.dtsi``
+  ``nxp_mcxw72.dtsi``        ``nxp_mcxw727c.dtsi`` (no rev/package
+                             siblings: MCXW727A/MCXW727D have no pinctrl
+                             headers, so they are not represented)
+  ========================  ========================================
+
+  The new MCXW70AA/MCXW70AD/MCXW716A parts and their ``_ns`` composers omit the FlexCAN node that
+  MCXW70AC/MCXW716C have, confirmed via HAL COMMON.h: ``CAN_0_BASE``/``CAN0_BASE`` and the CAN
+  interrupt vector entry are absent for these order codes. No other peripheral or memory difference
+  exists between the parts in each family.
+
+  Example:
+
+  .. code-block:: dts
+
+    /* Before */
+    #include <nxp/mcx/mcxw/nxp_mcxw71.dtsi>
+
+    /* After */
+    #include <nxp/mcx/mcxw/nxp_mcxw716c.dtsi>
+
+* The NXP boards ``frdm_mcxw71``, ``frdm_mcxw72`` and ``mcxw72_evk`` gained a non-secure ``ns``
+  board variant. These boards already built ``CONFIG_TRUSTED_EXECUTION_SECURE=y`` by default with
+  no non-secure counterpart, so the new ``ns`` variant sets
+  ``CONFIG_TRUSTED_EXECUTION_NONSECURE=y`` and uses the exact same flash partitions and RAM as the
+  secure default, differing only in which address alias (secure vs non-secure) it is compiled
+  against. Their board DTSI was also split into a composer-free ``<board>_common.dtsi`` plus a thin
+  ``<board>.dts`` to let the new ``ns`` variant share the board body; out-of-tree code that
+  included the old monolithic ``<board>.dts`` directly is unaffected, since board files are not
+  meant to be included by other files. (:github:`120601`)
+
 OPAMP
 =====
 
@@ -729,6 +1074,24 @@ PCIe
   mastering; dependent drivers such as NVMe, ivshmem and IGC fail to initialize. This is
   intentional: use a 64-bit MSI capability or a target address below 4 GiB. (:github:`124156`)
 
+Pin Control
+===========
+
+* The Renesas RZ ``pinctrl-rz*-common.h`` devicetree binding headers now only hold the helper
+  macros shared by an RZ series. The port and dedicated-pin definitions moved to a header per
+  SoC, which includes the common header. Out-of-tree boards must include the header of their
+  SoC instead:
+
+  * RZ/A3UL: :zephyr_file:`include/zephyr/dt-bindings/pinctrl/renesas/pinctrl-rza3ul.h`
+    instead of ``pinctrl-rza-common.h``.
+  * RZ/G2L, RZ/G2LC and RZ/G2UL:
+    :zephyr_file:`include/zephyr/dt-bindings/pinctrl/renesas/pinctrl-rzg2.h` instead of
+    ``pinctrl-rzg2-common.h``, which is removed.
+  * RZ/G3S: :zephyr_file:`include/zephyr/dt-bindings/pinctrl/renesas/pinctrl-rzg3s.h`
+    instead of ``pinctrl-rzg-common.h``.
+  * RZ/V2L: :zephyr_file:`include/zephyr/dt-bindings/pinctrl/renesas/pinctrl-rzv2l.h`
+    instead of ``pinctrl-rzv-common.h``.
+
 Power Management
 ================
 
@@ -741,6 +1104,10 @@ Power Management
   voltages, output capacitance and external power circuitry. Measure the total wake-up
   time for the actual project, including clock recovery and resume processing, and adjust
   ``exit-latency-us`` accordingly; these defaults are not measured worst-case bounds.
+
+* Espressif SoCs no longer keep the RTC peripheral power domain on in deep sleep unless a wakeup
+  source needs it. Applications that drive or pull an RTC GPIO during deep sleep must hold the pad,
+  or call ``esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON)`` before entering it.
 
 PTP Clock
 =========
@@ -769,6 +1136,31 @@ PTP Clock
   assignments to use the unchanged defaults of 90 and 110, respectively. These constraints
   apply whenever :kconfig:option:`CONFIG_PTP_CLOCK_STM32_HAL` is enabled, even if
   :kconfig:option:`CONFIG_PTP_CLOCK_STM32_HAL_OUTPUT` is disabled. (:github:`121471`)
+
+Regulator
+=========
+
+* The Espressif LDO regulator driver (:dtcompatible:`espressif,esp32-regulator`) no longer enables
+  every channel at boot. Add ``regulator-boot-on`` or ``regulator-always-on`` to the channels that
+  must be on at boot. The channel that supplies the PSRAM is still enabled when
+  :kconfig:option:`CONFIG_SOC_FAMILY_ESPRESSIF_SPIRAM` is set.
+
+RTC
+===
+
+* :c:func:`rtc_time_to_tm` no longer returns a cast pointer. Include ``<time.h>`` and declare
+  a separate ``struct tm tm_time``. To pass an RTC time to a library function, first call
+  ``rtc_time_to_tm(&rtctime, &tm_time)``, then pass ``&tm_time`` to the library function.
+  When calling a library function that writes a calendar time, such as ``gmtime_r()``, use
+  ``&tm_time`` as its destination. After a successful call, use :c:func:`rtc_time_from_tm`
+  (``rtc_time_from_tm(&tm_time, &rtctime)``) to copy the result. Set ``tm_nsec`` separately
+  if needed.
+
+  Both helpers require :kconfig:option:`CONFIG_RTC` and read all nine standard calendar fields
+  from the source, so initialize them before calling either helper. For an RTC source, use
+  ``-1`` for an unknown weekday, day of year, or daylight saving status. Do not cast between
+  the two structures.
+  (:github:`129872`)
 
 Sensor
 ======
@@ -811,6 +1203,34 @@ Serial
   every enabled devicetree node. The TX watermark interrupt fires when the TX FIFO is empty and
   the RX watermark interrupt fires as soon as the RX FIFO holds a character. (:github:`122450`)
 
+* The devicetree compatible ``infineon,uart`` is deprecated and will be removed in a future
+  release. A board selected UART mode on an Infineon Serial Communication Block (SCB) by
+  overriding ``compatible`` on the SCB node, which dropped the SCB's own compatible and the IP
+  revision alongside it. The mode is now a child node of the SCB, with compatible
+  :dtcompatible:`infineon,scb-uart`, and the SoC devicetrees provide one on every SCB. Enable
+  the child instead of overriding the compatible:
+
+  .. code-block:: devicetree
+
+     /* Before */
+     uart2: &scb2 {
+             compatible = "infineon,uart";
+             current-speed = <115200>;
+             status = "okay";
+     };
+
+     /* After */
+     uart2: &scb2_uart {
+             current-speed = <115200>;
+             status = "okay";
+     };
+
+  ``infineon,scb-uart`` is only accepted on a child of an SCB, and only one mode child of an SCB
+  may be enabled, since the block is a single piece of hardware. The drivers check both at build
+  time. A board that still uses ``infineon,uart`` gets a build warning. Anything keyed off
+  :kconfig:option:`DT_HAS_INFINEON_UART_ENABLED` must use
+  :kconfig:option:`DT_HAS_INFINEON_SCB_UART_ENABLED` instead.
+
 SPI
 ===
 
@@ -830,6 +1250,36 @@ SPI
   :kconfig:option:`CONFIG_SPI_ESP32_DMA_BUF_SIZE` bytes, while 8-bit words keep zero-copy DMA.
   (:github:`127367`)
 
+* The devicetree compatible ``infineon,spi`` is deprecated and will be removed in a future
+  release. A board selected SPI mode on an Infineon Serial Communication Block (SCB) by
+  overriding ``compatible`` on the SCB node, which dropped the SCB's own compatible and the IP
+  revision alongside it. The mode is now a child node of the SCB, with compatible
+  :dtcompatible:`infineon,scb-spi`, and the SoC devicetrees provide one on every SCB. Enable
+  the child instead of overriding the compatible:
+
+  .. code-block:: devicetree
+
+     /* Before */
+     spi1: &scb1 {
+             compatible = "infineon,spi";
+             #address-cells = <1>;
+             #size-cells = <0>;
+             status = "okay";
+     };
+
+     /* After */
+     spi1: &scb1_spi {
+             #address-cells = <1>;
+             #size-cells = <0>;
+             status = "okay";
+     };
+
+  ``infineon,scb-spi`` is only accepted on a child of an SCB, and only one mode child of an SCB
+  may be enabled, since the block is a single piece of hardware. The drivers check both at build
+  time. A board that still uses ``infineon,spi`` gets a build warning. Anything keyed off
+  :kconfig:option:`DT_HAS_INFINEON_SPI_ENABLED` must use
+  :kconfig:option:`DT_HAS_INFINEON_SCB_SPI_ENABLED` instead.
+
 STM32
 =====
 
@@ -843,6 +1293,33 @@ STM32
   Users must ensure that the configuration matches the board hardware.
   Refer to :zephyr_file:`dts/bindings/power/st,stm32n6-pwr.yaml` for detailed information.
   (:github:`119588`)
+
+* On STM32WBA, the pin controller node now uses the :dtcompatible:`st,stm32wba-pinctrl`
+  compatible, which no longer accepts ``very-high-speed`` as ``slew-rate`` value: the matching
+  ``GPIOx_OSPEED`` setting (``0b11``) is reserved on this series. The pin configurations provided
+  by the STM32 HAL module use ``high-speed``, the maximum available, instead. Boards, overlays and
+  applications that set ``slew-rate = "very-high-speed";`` on an STM32WBA pin must use
+  ``high-speed`` instead. (:github:`127854`)
+
+* The STM32 peripheral drivers that use a DMA (i.e :dtcompatible:`st,stm32-dma-v1`,
+  :dtcompatible:`st,stm32-dma-v2`, :dtcompatible:`st,stm32-dma-v2bis`,
+  :dtcompatible:`st,stm32u5-dma` and :dtcompatible:`st,stm32-dmamux` users) now set the transfer
+  direction and the address increments themselves, instead of reading it from Devicetree.
+  ``STM32_DMA_MEMORY_TO_PERIPH``, ``STM32_DMA_PERIPH_TO_MEMORY``, ``STM32_DMA_MEM_INC``,
+  ``STM32_DMA_PERIPH_INC``, ``STM32_DMA_*_NO_INC``, ``STM32_DMA_PERIPH_TX`` and
+  ``STM32_DMA_PERIPH_RX`` flags are now obsolete and silently ignored in the ``channel-config`` cell
+  of ``dmas``. The cell is still required: use ``STM32_DMA_DEFAULT`` when no other flag (data size,
+  priority, cyclic mode) is needed. Existing devicetrees keep working unchanged.
+
+  .. code-block:: devicetree
+
+     /* Before */
+     dmas = <&dma1 1 75 (STM32_DMA_PERIPH_RX | STM32_DMA_PRIORITY_HIGH)>,
+            <&dma1 2 76 (STM32_DMA_PERIPH_TX | STM32_DMA_PRIORITY_LOW)>;
+
+     /* After */
+     dmas = <&dma1 1 75 STM32_DMA_PRIORITY_HIGH>,
+            <&dma1 2 76 STM32_DMA_DEFAULT>;
 
 Timers
 ======
@@ -877,14 +1354,47 @@ Timers
   now uses the generic system timer core, which keeps the match value at least 16 timer cycles
   ahead of the counter. Remove the option from application and board configurations.
 
+* The Hexagon HVM timer driver now takes its vIRQ from the ``interrupts`` property of the
+  ``qcom,hvm-timer`` devicetree node, and the ``CONFIG_HEXAGON_TIMER_IRQ`` Kconfig option has been
+  removed. Remove the option from application configurations and set ``interrupts`` on the timer
+  node to use a non-default vIRQ.
+  On ``qemu_hexagon``, the timer node has moved from ``/soc/gpt@ab000000`` to ``/soc/timer``:
+  update overlays that target it.
+
+USB
+===
+
+* :c:macro:`HID_KEYBOARD_REPORT_DESC` now requires the maximum supported key usage ID as an
+  argument. Pass ``HID_KEY_MENU`` to preserve the previous report descriptor behavior.
+  (:github:`114344`)
+
 Video
 =====
+
+* The Arducam Mega driver (``arducam,mega``) now takes :c:macro:`VIDEO_CID_AUTO_EXPOSURE_BIAS` in
+  0.001 EV units, as the control documents, from -3000 (-3 EV) to 3000 (+3 EV) in steps of 1000.
+  Values written for its former 0 to 6 range now round to 0 EV: use multiples of 1000 instead.
+  (:github:`122622`)
 
 * The driver-side control helpers ``video_init_ctrl()``, ``video_init_menu_ctrl()`` and
   ``video_init_int_menu_ctrl()`` are replaced by ``video_register_ctrl()`` and
   ``video_register_ctrls()``. The control fields (``id``, ``type``, ``flags``, ``range``,
   ``menu``) are now set directly on the :c:struct:`video_ctrl` before registering it, usually at
   compile time in the driver data. (:github:`96393`)
+
+* The video pixel formats have moved to the shared pixel format headers
+  :zephyr_file:`include/zephyr/pixel/format_defs.h` and
+  :zephyr_file:`include/zephyr/pixel/formats.h`. The
+  ``VIDEO_PIX_FMT_*``, ``VIDEO_FOURCC*()``, ``VIDEO_FOREACH_*()`` and ``VIDEO_FMT_IS_*()`` macros
+  and :c:func:`video_bits_per_pixel` in :zephyr_file:`include/zephyr/video/formats.h` are
+  deprecated and map to their ``PIX_FMT_*``, ``PIX_FMT_FOURCC*()``, ``PIX_FMT_FOREACH_*()``,
+  ``PIX_FMT_IS_*()`` and ``pix_fmt_bits_per_pixel()`` replacements.
+
+* The Arducam Mega driver (``arducam,mega``) now turns the camera's automatic exposure on when
+  :c:macro:`VIDEO_CID_EXPOSURE_AUTO` is ``VIDEO_EXPOSURE_AUTO`` and off when it is
+  ``VIDEO_EXPOSURE_MANUAL``, the reverse of what it did. Applications that set
+  ``VIDEO_EXPOSURE_AUTO`` to apply a manual :c:macro:`VIDEO_CID_EXPOSURE` must set
+  ``VIDEO_EXPOSURE_MANUAL`` instead. (:github:`122623`)
 
 W1
 ==
@@ -985,8 +1495,60 @@ Bluetooth HCI
   previous address layout and changes the generated address on affected devices. Previously bonded
   peers may need to remove the old bond and pair with the device again.
 
+* The Espressif HCI driver (:dtcompatible:`espressif,esp32-bt-hci`) now sizes its controller for
+  one connection by default. :kconfig:option:`CONFIG_ESP32_BT_LE_MAX_CONNECTIONS` on ESP32-C2,
+  ESP32-C5, ESP32-C6, ESP32-C61 and ESP32-H2 and :kconfig:option:`CONFIG_ESP32_BT_CTLR_LE_MAX_CONN`
+  on ESP32 default to 1 instead of 2 or 3, :kconfig:option:`CONFIG_ESP32_BT_CTLR_LE_MAX_ACT` on
+  ESP32-C3 and ESP32-S3 defaults to 4 instead of 6, and
+  :kconfig:option:`CONFIG_ESP32_BT_CTLR_BR_EDR_MAX_ACL_CONN` on ESP32 defaults to 1 instead of 2.
+  :kconfig:option:`CONFIG_HEAP_MEM_POOL_ADD_SIZE_ESP_BT` now defaults to a value per SoC that
+  covers that configuration, which is smaller than before on ESP32, ESP32-C2, ESP32-C5, ESP32-C6,
+  ESP32-C61 and ESP32-H2. Applications that use more connections, advertising sets or extended
+  advertising must raise these controller options and
+  :kconfig:option:`CONFIG_HEAP_MEM_POOL_ADD_SIZE_ESP_BT`. HCI raw builds keep the previous
+  defaults. On ESP32-C2, ESP32-C5, ESP32-C6, ESP32-C61 and ESP32-H2 the controller no longer takes
+  its buffer counts from :kconfig:option:`CONFIG_BT_BUF_ACL_TX_COUNT` and
+  :kconfig:option:`CONFIG_BT_BUF_EVT_RX_COUNT`. Applications that raise those must also raise
+  :kconfig:option:`CONFIG_ESP32_BT_LE_ACL_BUF_COUNT` and
+  :kconfig:option:`CONFIG_ESP32_BT_LE_HCI_EVT_HI_BUF_COUNT`.
+
 Bluetooth Host
 ==============
+
+* GATT notifications and indications with a ``NULL`` connection now attempt every eligible
+  subscriber even when a send fails. They return 0 when at least one send is accepted, the
+  first send error when all attempts fail, or ``-ENOTCONN`` when none is attempted (note that
+  ``-ENOTCONN`` can also be returned as a send error if a peer's ATT context is no longer
+  active). Success does not imply delivery to every subscriber or confirmation of an
+  indication. Applications requiring retries for individual peers must send on each connection
+  separately; retrying a broadcast can duplicate values already accepted for another peer.
+  The return values for sends on a specific connection are unchanged.
+
+* :c:func:`bt_gatt_service_unregister` now returns ``-EBUSY`` and leaves the service registered
+  while the stack is calling back for an attribute of the service in another thread. Once it
+  returns 0, the memory of the service can be freed or reused, once the calling thread has returned
+  from any such callback that it is in itself, and unless the application still uses it. Applications
+  have to handle ``-EBUSY`` by trying again later, for instance from a work item.
+
+* For an established ACL connection, :c:func:`bt_conn_disconnect` no longer waits for the
+  controller: a return value of zero now means that the request has been queued. If the controller
+  refuses the request, the call no longer returns an error such as ``-EACCES``: a warning is logged,
+  the connection stays up and :c:member:`bt_conn_cb.disconnected` is not called. The Zephyr
+  Bluetooth Controller can do this for a few connection intervals while several connections are
+  being set up. Applications that wait for the callback after a successful call need to bound the
+  wait and call the function again if the connection is still up.
+
+* A controller that stops responding to HCI commands is now given up on after the command timeout.
+  With both :kconfig:option:`CONFIG_BT_ASSERT` and :kconfig:option:`CONFIG_ASSERT` disabled, the
+  command fails with ``-ETIMEDOUT`` and every later command with ``-EHOSTDOWN``, until
+  :c:func:`bt_disable` followed by :c:func:`bt_enable`.
+
+* Command Complete and Command Status events are now received in buffers of the size that
+  :kconfig:option:`CONFIG_BT_BUF_EVT_RX_SIZE` sets, as all other events are, instead of buffers that
+  hold an event of any length. An application that sends commands of its own, for example vendor
+  commands with :c:func:`bt_hci_cmd_send_sync`, and expects a response that is longer than the
+  configured event size has to increase the option. The HCI driver drops a longer event, so the
+  command gets no response and the Host gives up on the controller after the command timeout.
 
 * The ATT prepare write buffers (:kconfig:option:`CONFIG_BT_ATT_PREPARE_COUNT`) are now shared
   equally between connections: a single connection holds at most
@@ -1065,6 +1627,10 @@ Bluetooth Mesh
 Networking
 **********
 
+* The :ref:`IEEE 1588 PTP stack <ptp_interface>` now discards messages with a domain number other
+  than the configured value. On networks using a nonzero PTP domain number, set
+  :kconfig:option:`CONFIG_PTP_DOMAIN_NUMBER` to match the network.
+
 * The ``ZFD_IOCTL_POLL_PREPARE``, ``ZFD_IOCTL_POLL_UPDATE``, and
   ``ZFD_IOCTL_POLL_OFFLOAD`` requests have been deprecated. Implement ``poll_prepare``,
   ``poll_update``, and ``poll_offload`` in :c:struct:`fd_op_vtable` instead. Out-of-tree ioctl
@@ -1100,8 +1666,9 @@ Networking
 * The native network stack runs its timers and deferred work on a dedicated work queue,
   :kconfig:option:`CONFIG_NET_DEDICATED_WORKQUEUE`, which is enabled by default. Code called from
   that work now runs in the ``net_workq`` thread instead of the system work queue: the DNS resolve
-  callback of a query that timed out, and network management event callbacks with
-  :kconfig:option:`CONFIG_NET_MGMT_EVENT_DIRECT` for the events that work raises. Such code no
+  callback of a query that timed out, the Trickle timer callback, and network management event
+  callbacks with :kconfig:option:`CONFIG_NET_MGMT_EVENT_DIRECT` for the events that work raises,
+  for example the PPP, Ethernet bridge and connectivity manager idle timeout events. Such code no
   longer runs serialized with the application's own system work queue items, and must not wait for
   work that needs the networking work queue. Applications that increased
   :kconfig:option:`CONFIG_SYSTEM_WORKQUEUE_STACK_SIZE` for the network stack's work should increase
@@ -1113,6 +1680,21 @@ Networking
   so that the server retransmits without the caller polling with a timeout. A DTLS server whose
   handshake stalls can now report ``POLLHUP`` once its session expires
   (:kconfig:option:`CONFIG_NET_SOCKETS_DTLS_TIMEOUT`), not only when the next datagram arrives.
+
+* After :c:func:`zsock_shutdown` with ``ZSOCK_SHUT_RD``, a blocking receive on a datagram or raw
+  socket now returns 0 instead of waiting. With a receive timeout it returned -1 with ``EAGAIN``
+  before.
+
+* Reading ``SO_ERROR`` with :c:func:`zsock_getsockopt` now clears the error of a datagram or raw
+  socket. When an offload driver reports a closed link on such a socket, :c:func:`zsock_poll` no
+  longer returns ``POLLIN`` and ``POLLHUP``, and :c:func:`zsock_recv`, blocking or not, reports
+  the error once and clears it, as reading ``SO_ERROR`` does. A datagram queued before the error
+  is returned first. With ``ZSOCK_MSG_PEEK`` it leaves the error set and reports it only if it is
+  a blocking call. Of several threads blocked in :c:func:`zsock_recv`, one gets the error. If
+  another thread reads the error first, a blocking :c:func:`zsock_recv` waits for the rest of its
+  timeout. With the ESP-AT driver and the eS-WiFi driver, :c:func:`zsock_poll` returns
+  ``POLLERR``, and ``SO_ERROR`` is ``ENOTCONN``. This does not apply to the eS-WiFi sockets of
+  :kconfig:option:`CONFIG_NET_SOCKETS_OFFLOAD`, which are unchanged.
 
 * With :kconfig:option:`CONFIG_NET_SOCKETS_ENABLE_DTLS` and
   :kconfig:option:`CONFIG_MBEDTLS_SSL_SRV_C` enabled, :c:func:`zsock_poll` now has room for one
@@ -1128,6 +1710,19 @@ Networking
   :c:func:`zsock_recv` now fail with its ``errno``, for example ``ECONNRESET``, ``ENETRESET`` or
   ``ENETDOWN``, instead of ``ECONNABORTED`` or ``EIO``. Applications that check for
   ``ECONNABORTED`` or ``EIO`` to detect a broken connection must also handle these errors.
+
+* :c:func:`net_mgmt_event_wait` and :c:func:`net_mgmt_event_wait_on_iface` now return a ``NULL``
+  info pointer and a zero info length unless :kconfig:option:`CONFIG_NET_MGMT_EVENT_DIRECT` is
+  enabled. The pointer they returned before pointed to the queued copy of the event, which can be
+  reused for later events before the waiting thread runs. Applications that need the event
+  information must read it in an event callback registered with
+  :c:func:`net_mgmt_add_event_callback`.
+
+* The CoAP client and the CoAP over TCP client now reject a response that carries a critical option
+  other than Block1 and Block2, as :rfc:`7252` requires for unrecognized critical options. The
+  request ends and its callback is called with ``-EBADMSG``; with the CoAP client, so does an
+  observation. Applications that handled such an option of a response in their callback no longer
+  receive the response.
 
 * Network interface driver APIs are now device API classes. Out-of-tree network drivers must define
   their API instances with :c:macro:`DEVICE_API` and use the renamed structs:
@@ -1205,10 +1800,56 @@ Networking
   :ref:`net_pkt_filter_interface`. A :c:macro:`NPF_LOCAL_IN_MATCH` handler is now called for
   ICMP and IGMP packets as well.
 
+* The Ethernet conditions of the packet filter, such as :c:macro:`NPF_ETH_TYPE_UNMATCH` and
+  :c:macro:`NPF_ETH_SRC_ADDR_UNMATCH`, are no longer true for a received packet that has no
+  Ethernet header, such as one of the loopback, PPP or OpenThread interface. They read its
+  network header as an Ethernet header before, so a receive rule that drops the packets that are
+  not of an Ethernet type dropped all the traffic of these interfaces. A rule that is meant to
+  drop the packets of such an interface needs a condition on the interface, for example
+  :c:macro:`NPF_IFACE_MATCH`. The conditions read the header on the interfaces whose L2 sets
+  :c:enumerator:`NET_L2_ETHERNET_FRAMES`. An out-of-tree L2 or virtual interface that receives
+  Ethernet frames must set this flag, or its Ethernet conditions are no longer true.
+
 * ``CONFIG_HTTP_SERVER_HUFFMAN_DECODE_BUFFER_SIZE`` is deprecated in favor of
   :kconfig:option:`CONFIG_HTTP_HUFFMAN_DECODE_BUFFER_SIZE`, which is shared by the
   HTTP server and the multiprotocol HTTP client. A non-zero value of the old
   option is still used as the default of the new one.
+
+* The DNS resolver sends the first query of a lookup from the networking work queue, or from the
+  system work queue if :kconfig:option:`CONFIG_NET_DEDICATED_WORKQUEUE` is disabled, after
+  :c:func:`dns_resolve_name` and :c:func:`dns_get_addr_info` have returned. A query that cannot
+  be sent is no longer reported by their return value, which was ``-ENOENT``; the callback is
+  called with ``DNS_EAI_SYSTEM`` instead, from that work queue. Callers that only check the
+  return value and wait for the callback with a timeout of their own now wait for it on a failed
+  send. A name that no configured server takes is still refused synchronously with ``-ENOENT``.
+* :c:func:`zsock_getaddrinfo` allocates the list it returns from the C library heap with
+  ``calloc()``, and :c:func:`zsock_freeaddrinfo` frees it with ``free()``, instead of the kernel
+  heap. An image that resolves names needs a C library heap: with
+  :kconfig:option:`CONFIG_MINIMAL_LIBC` its size, :kconfig:option:`CONFIG_COMMON_LIBC_MALLOC_ARENA_SIZE`,
+  defaults to ``0``, and every :c:func:`zsock_getaddrinfo` call then fails with ``DNS_EAI_MEMORY``,
+  numeric hosts included. The kernel heap no longer grows by
+  ``HEAP_MEM_POOL_ADD_SIZE_GETADDRINFO`` for the list; it does so only with
+  :kconfig:option:`CONFIG_USERSPACE`, for the copy of the results the system call collects for a
+  user thread. An image with IP networking used to get a kernel heap of at least 280 bytes from
+  that option alone. One that sets no :kconfig:option:`CONFIG_HEAP_MEM_POOL_SIZE` and enables
+  nothing else that adds to the kernel heap now has none, and code that calls ``k_malloc()``
+  regardless fails to link. Such applications need to set
+  :kconfig:option:`CONFIG_HEAP_MEM_POOL_SIZE`. The websocket library declares its own need: without
+  :kconfig:option:`CONFIG_WEBSOCKET_DEDICATED_HEAP`, it adds
+  :kconfig:option:`CONFIG_HEAP_MEM_POOL_ADD_SIZE_WEBSOCKET` (1500 bytes by default) to the kernel
+  heap. An application that sets :kconfig:option:`CONFIG_HEAP_MEM_POOL_SIZE` below the new sum of
+  the declared needs gets a CMake warning, and its kernel heap gets the sum.
+
+* :kconfig:option:`CONFIG_NET_DHCPV4_MAX_REQUESTED_OPTIONS` now counts only the options added
+  with :c:func:`net_dhcpv4_add_option_callback`, on top of the options the DHCPv4 client always
+  requests. Its default has changed from 10 to 7. Applications that set it must subtract the
+  number of options the client requests by itself, which is between 3 and 6, depending on the
+  configuration. (:github:`129926`)
+
+* :kconfig:option:`CONFIG_NET_DHCPV4_OPTION_CALLBACKS_VENDOR_SPECIFIC` no longer selects
+  :kconfig:option:`CONFIG_NET_DHCPV4_OPTION_CALLBACKS`. Applications that use
+  :c:func:`net_dhcpv4_add_option_callback` must enable
+  :kconfig:option:`CONFIG_NET_DHCPV4_OPTION_CALLBACKS` explicitly. (:github:`129926`)
 
 Ethernet
 ========
@@ -1231,6 +1872,21 @@ Ethernet
   * ``ETHERNET_CHECKSUM_SUPPORT_IPV6_HEADER`` together with ``ETHERNET_CHECKSUM_SUPPORT_TCP`` or
     ``ETHERNET_CHECKSUM_SUPPORT_UDP`` becomes :c:enumerator:`ETHERNET_CHECKSUM_SUPPORT_IPV6_TCP`
     or :c:enumerator:`ETHERNET_CHECKSUM_SUPPORT_IPV6_UDP`.
+
+* ``CONFIG_NET_CHECKSUM_OFFLOAD`` has been split into
+  :kconfig:option:`CONFIG_NET_RX_CHECKSUM_OFFLOAD` and
+  :kconfig:option:`CONFIG_NET_TX_CHECKSUM_OFFLOAD`, and ``CONFIG_NET_CHECKSUM_OFFLOAD_SUPPORTED``
+  into :kconfig:option:`CONFIG_NET_RX_CHECKSUM_OFFLOAD_SUPPORTED` and
+  :kconfig:option:`CONFIG_NET_TX_CHECKSUM_OFFLOAD_SUPPORTED`. (:github:`129013`)
+
+  * An application that set ``CONFIG_NET_CHECKSUM_OFFLOAD=n`` now sets
+    ``CONFIG_NET_RX_CHECKSUM_OFFLOAD=n`` and ``CONFIG_NET_TX_CHECKSUM_OFFLOAD=n``, or only one of
+    them to keep offloading the other direction.
+  * A driver that selected ``CONFIG_NET_CHECKSUM_OFFLOAD_SUPPORTED`` now selects the supported
+    symbol of each direction its controller offloads, and a driver option that enables the
+    hardware checksum engine depends on :kconfig:option:`CONFIG_NET_RX_CHECKSUM_OFFLOAD` or
+    :kconfig:option:`CONFIG_NET_TX_CHECKSUM_OFFLOAD` instead of ``CONFIG_NET_CHECKSUM_OFFLOAD``,
+    according to the direction it covers.
 
 * The HTTP server no longer writes into the application's resource details, so static, static fs
   and websocket resource details can be declared ``const`` and placed in flash. Dynamic resource
@@ -1261,6 +1917,21 @@ WiFi
 Other subsystems
 ****************
 
+C++
+===
+
+* On targets using :kconfig:option:`CONFIG_ATOMIC_OPERATIONS_C`, Zephyr now provides
+  ``__atomic_exchange_N`` and ``__atomic_fetch_<op>_N`` for 1, 2 and 4 byte types.
+  Applications that define these functions themselves must remove their definitions
+  to avoid multiple definition link errors.
+
+GDB Stub
+========
+
+* The ``end`` of a :c:struct:`gdb_mem_region` is the last address of the region, as the ESP32
+  regions already define it. Accesses up to and including ``end`` are now allowed. Regions that set
+  ``end`` one past their last address must subtract 1.
+
 Modbus
 ======
 
@@ -1268,6 +1939,40 @@ Modbus
   :kconfig:option:`CONFIG_MODBUS_DEDICATED_WORKQUEUE` and
   :kconfig:option:`CONFIG_MODBUS_DEDICATED_WORKQUEUE_STACK_SIZE`, provided by the common dedicated
   workqueue template. Update application configuration files to use the new options.
+
+Linkable Loadable Extensions
+============================
+
+* The default extension type is now :kconfig:option:`CONFIG_LLEXT_TYPE_ELF_RELOCATABLE` on all
+  architectures except Xtensa, which keeps using shared libraries
+  (:kconfig:option:`CONFIG_LLEXT_TYPE_ELF_SHAREDLIB`). All others except RISC-V previously
+  defaulted to ``CONFIG_LLEXT_TYPE_ELF_OBJECT``. The extension sources are now also passed through
+  the linker, which optimizes the ELF file layout and allows an extension to be built from multiple
+  files.
+
+* :kconfig:option:`CONFIG_LLEXT_TYPE_ELF_OBJECT` is deprecated and will be removed in a future
+  release. Remove it from application configuration files to use the default type, or select
+  :kconfig:option:`CONFIG_LLEXT_TYPE_ELF_RELOCATABLE` explicitly.
+
+POSIX
+=====
+
+* The non-portable pthread extensions ``pthread_setname_np()``, ``pthread_getname_np()``,
+  ``pthread_timedjoin_np()`` and ``pthread_tryjoin_np()`` are now only available when
+  :kconfig:option:`CONFIG_POSIX_NON_PORTABLE` is enabled. It is disabled by default.
+  Applications that call these functions must enable it.
+
+Settings
+========
+
+* On Cortex-M, an image that runs from flash memory now fails to link with ``The image overlaps
+  the settings partition`` when it reaches into the partition of the FCB, NVS or ZMS settings
+  backend: the ``zephyr,settings-partition`` chosen node, or ``storage_partition``. The partition
+  is checked when it is in the flash memory of the ``zephyr,flash`` chosen node. Such an image was
+  built without an error before, and storing settings could overwrite the end of it. Reduce the
+  size of the image, or move the partition. If the image is meant to overlap a part of the
+  partition that the backend does not use, disable
+  :kconfig:option:`CONFIG_SETTINGS_IMAGE_OVERLAP_CHECK`.
 
 Shell
 =====
@@ -1283,6 +1988,14 @@ Task Watchdog
   returns the error without leaving a channel allocated. Applications must check
   the returned errors and avoid requesting pause options their backend does not support.
 
+ZVFS
+====
+
+* ``zvfs_open()`` takes the ``ZVFS_O_*`` flags and file mode of ``open()`` again, as it did
+  before Zephyr 4.4, instead of ``FS_O_*`` flags and a ``struct fd_op_vtable`` pointer. It binds
+  the opened file to the default file operations, which
+  :kconfig:option:`CONFIG_ZVFS_DEFAULT_FILE_VMETHODS` provides along with ``zvfs_open()``.
+
 Tools
 *****
 
@@ -1296,6 +2009,9 @@ Tools
 
 * The deprecated ``--toolchains`` and ``--no-toolchains`` options of ``west sdk install`` have been
   removed. Use ``--gnu-toolchains`` and ``--no-gnu-toolchains`` instead.
+
+* The ``fixture_display`` fixture of the ``native_sim`` scenarios of the LVGL demos sample, which
+  open an SDL window, is renamed to ``fixture_host_display``.
 
 
 IPC
@@ -1332,8 +2048,24 @@ Modules
   :ref:`external module <external_module_rust>`; add it to the application manifest to keep using
   Rust. The ``manifest.project-filter +zephyr-lang-rust`` west setting no longer has an effect.
 
+* Silicon Labs ``hal_silabs`` WiseConnect configuration macros of the SiWx91x SoCs (for example
+  ``SLI_SI917B0``, ``SL_SI91X_SI917_RAM_MEM_CONFIG`` and ``SLI_SI91X_ENABLE_BLE``) are no longer
+  passed to the compiler as global ``-D`` definitions. They are now provided by the
+  header :file:`sl_wiseconnect_config.h`, which is pre-included when compiling the WiseConnect
+  library. Only the device selection macros needed by :file:`si91x_device.h` are defined by
+  :file:`soc.h`. Out-of-tree SiWx91x drivers or applications that include other WiseConnect headers
+  must add ``#include <sl_wiseconnect_config.h>`` before the first WiseConnect header. Otherwise
+  the macros are missing and WiseConnect structures and register layouts may silently differ from
+  the ones used by the HAL.
+
 HostAP
 ======
+
+* A connection request that sets ``ft_used`` in :c:struct:`wifi_connect_req_params`, such as
+  ``wifi connect -R``, now fails with ``-ENOTSUP`` for WPA-PSK, WPA2-PSK, WPA3-SAE and enterprise
+  networks if the Wi-Fi supplicant is built without fast BSS transition. Such a request used to
+  connect without it. Enable :kconfig:option:`CONFIG_WIFI_NM_WPA_SUPPLICANT_ROAMING` to use fast
+  BSS transition, or leave ``ft_used`` unset.
 
 * RSA support is now only enabled by
   :kconfig:option:`CONFIG_WIFI_NM_WPA_SUPPLICANT_CRYPTO_ENTERPRISE`. Without it,
@@ -1348,6 +2080,13 @@ HostAP
   :kconfig:option:`CONFIG_MBEDTLS_X509_CRT_PARSE_C`,
   :kconfig:option:`CONFIG_MBEDTLS_CIPHERSUITE_TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256` and
   :kconfig:option:`CONFIG_PSA_WANT_KEY_TYPE_RSA_PUBLIC_KEY`.
+
+Mbed TLS
+========
+
+* The decryption operation of the AES, ARIA and Camellia block ciphers is now removed by
+  :kconfig:option:`CONFIG_MBEDTLS_BLOCK_CIPHER_NO_DECRYPT`, which is enabled by default unless
+  ECB, CBC or NIST-KW is enabled.
 
 Nanopb
 ======
@@ -1379,6 +2118,10 @@ Architectures
   power-management units (the ``pmu`` name is used by both). The header
   :file:`include/zephyr/arch/pmu.h` is now :file:`include/zephyr/arch/perf_counter.h`, and its
   ``pmu_*`` functions and types gained a ``perf_counter_`` prefix. (:github:`125939`)
+
+* Arm64 PMUv3 frequency calibration now runs on the first frequency query per CPU. Call
+  :c:func:`arch_perf_counter_cpu_freq_mhz` after PMU initialization and outside any perf or PMU
+  measurement window. (:github:`119863`)
 
 * On Xtensa, the HiFi register sharing code was generalized to any coprocessor, and the fields
   it adds to the architecture structures were renamed: ``hifi_regs`` in ``struct _thread_arch``

@@ -12,7 +12,6 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
-#include <ctype.h>
 #include <sys/types.h>
 
 #include <zephyr/autoconf.h>
@@ -75,7 +74,7 @@ struct tbs_inst {
 	 * user of TBS. This will be done once the CCP API is complete as the CCP Server will own
 	 * all the data instead of the TBS
 	 */
-	char provider_name[CONFIG_BT_TBS_MAX_PROVIDER_NAME_LENGTH];
+	char provider_name[CONFIG_BT_TBS_MAX_PROVIDER_NAME_LENGTH + sizeof((char)'\0')];
 	char uci[BT_TBS_MAX_UCI_SIZE];
 	enum bt_bearer_tech technology;
 	uint8_t signal_strength;
@@ -86,7 +85,7 @@ struct tbs_inst {
 	struct bt_tbs_in_uri incoming_uri;
 	struct bt_tbs_friendly_name friendly_name;
 	struct bt_tbs_in_uri in_call;
-	char uri_scheme_list[CONFIG_BT_TBS_MAX_SCHEME_LIST_LENGTH];
+	char uri_scheme_list[CONFIG_BT_TBS_MAX_SCHEME_LIST_LENGTH + sizeof((char)'\0')];
 	struct bt_tbs_terminate_reason terminate_reason;
 	struct bt_tbs_call calls[CONFIG_BT_TBS_MAX_CALLS];
 
@@ -319,21 +318,21 @@ static bool is_authorized(const struct tbs_inst *inst, struct bt_conn *conn)
 	return true;
 }
 
-static bool uri_scheme_in_list(const char *uri_scheme, const char *uri_scheme_list)
+static bool uri_scheme_in_list(const uint8_t *uri_scheme, size_t scheme_len,
+			       const uint8_t *uri_scheme_list, size_t list_len)
 {
-	const size_t scheme_len = strlen(uri_scheme);
-	const char *start = uri_scheme_list;
-	const char *end;
+	const uint8_t *start = uri_scheme_list;
+	const uint8_t *list_end = uri_scheme_list + list_len;
 
 	if (scheme_len == 0U) {
 		return false;
 	}
 
-	while (*start) {
-		end = strchr(start, ',');
+	while (start < list_end) {
+		const uint8_t *end = memchr(start, ',', (size_t)(list_end - start));
+
 		if (end == NULL) {
-			/* If end is NULL, we set end to the NULL terminator of start */
-			end = start + strlen(start);
+			end = list_end;
 		}
 
 		if ((size_t)(end - start) == scheme_len &&
@@ -341,7 +340,7 @@ static bool uri_scheme_in_list(const char *uri_scheme, const char *uri_scheme_li
 			return true;
 		}
 
-		if (*end == '\0') {
+		if (end == list_end) {
 			break;
 		}
 
@@ -352,9 +351,16 @@ static bool uri_scheme_in_list(const char *uri_scheme, const char *uri_scheme_li
 	return false;
 }
 
+static bool uri_scheme_in_inst(const struct tbs_inst *inst, const uint8_t *uri_scheme,
+			       size_t scheme_len)
+{
+	return uri_scheme_in_list(uri_scheme, scheme_len, (const uint8_t *)inst->uri_scheme_list,
+				  strlen(inst->uri_scheme_list));
+}
+
 static struct tbs_inst *lookup_inst_by_uri_scheme(const uint8_t *uri, uint8_t uri_len)
 {
-	char uri_scheme[CONFIG_BT_TBS_MAX_URI_LENGTH] = {0};
+	size_t scheme_len = 0U;
 
 	if (uri_len == 0U) {
 		return NULL;
@@ -362,34 +368,27 @@ static struct tbs_inst *lookup_inst_by_uri_scheme(const uint8_t *uri, uint8_t ur
 
 	/* Look for ':' between the first and last char */
 	for (uint8_t i = 1U; i < uri_len - 1U; i++) {
-		/* If the size of the URI scheme of `uri` is larger than what we support, then we
-		 * do not need to search any instances, as we cannot possibly support it.
-		 */
-		if (i > (sizeof(uri_scheme) - 1U /* NULL terminator */)) {
-			return NULL;
-		}
-
 		if (uri[i] == ':') {
-			(void)memcpy(uri_scheme, uri, i);
+			scheme_len = i;
 			break;
 		}
 	}
 
-	if (uri_scheme[0] == '\0') {
+	if (scheme_len == 0U) {
 		/* No URI scheme found */
 		return NULL;
 	}
 
 	for (size_t i = 0U; i < ARRAY_SIZE(svc_insts); i++) {
 		for (size_t j = 0U; j < ARRAY_SIZE(svc_insts[i].calls); j++) {
-			if (uri_scheme_in_list(uri_scheme, svc_insts[i].uri_scheme_list)) {
+			if (uri_scheme_in_inst(&svc_insts[i], uri, scheme_len)) {
 				return &svc_insts[i];
 			}
 		}
 	}
 
 	/* If not found in any TBS instance, check GTBS */
-	if (uri_scheme_in_list(uri_scheme, gtbs_inst.uri_scheme_list)) {
+	if (uri_scheme_in_inst(&gtbs_inst, uri, scheme_len)) {
 		return &gtbs_inst;
 	}
 
@@ -754,24 +753,6 @@ static void net_buf_put_current_calls(const struct tbs_inst *inst, struct net_bu
 	}
 }
 
-static bool is_tbs_uri_unique(const char *uri_list, const char *uri_to_search)
-{
-	bool is_matched = false;
-	size_t uri_len = strlen(uri_to_search);
-	char *uri_pos = strstr(uri_list, uri_to_search);
-
-	/* Below check is to avoid match for string like "aaa" with "aaas" or "saaa" string present
-	 * in uri_list.
-	 */
-
-	if ((uri_pos != NULL) && ((uri_pos == uri_list) || (!isalnum(*(uri_pos - 1)))) &&
-	    (!isalnum(*(uri_pos + uri_len)))) {
-		is_matched = true;
-	}
-
-	return is_matched;
-}
-
 static void net_buf_put_uri_scheme_list(const struct tbs_inst *inst, struct net_buf_simple *buf)
 {
 	net_buf_simple_reset(buf);
@@ -790,25 +771,30 @@ static void net_buf_put_uri_scheme_list(const struct tbs_inst *inst, struct net_
 	}
 
 	for (size_t i = 0U; i < ARRAY_SIZE(svc_insts); i++) {
-		char *uri_to_search = NULL;
+		const char *uri = svc_insts[i].uri_scheme_list;
 
-		uri_to_search = strtok(svc_insts[i].uri_scheme_list, ",");
-		/* append only unique URI prefix from all TBS instances in GTBS instance */
-		while (uri_to_search != NULL) {
-			if (!is_tbs_uri_unique((char *)buf->data, uri_to_search)) {
+		while (*uri != '\0') {
+			const char *end = strchr(uri, ',');
+			const size_t uri_len = (end != NULL) ? (size_t)(end - uri) : strlen(uri);
 
-				if ((buf->len + strlen(uri_to_search) + 1) >= buf->size) {
+			/* append only unique URI prefix from all TBS instances in GTBS instance */
+			if (uri_len > 0U && !uri_scheme_in_list((const uint8_t *)uri, uri_len,
+								buf->data, buf->len)) {
+				if ((buf->len + uri_len + 1U) >= buf->size) {
 					LOG_WRN("Cannot fit all TBS URI in GTBS URI list");
 					return;
 				}
 
 				/* add separator after each instance URI prefix list */
 				net_buf_simple_add_mem(buf, ",", 1);
-				net_buf_simple_add_mem(buf, uri_to_search,
-							strlen(uri_to_search));
+				net_buf_simple_add_mem(buf, uri, uri_len);
 			}
 
-			uri_to_search = strtok(NULL, ",");
+			if (end == NULL) {
+				break;
+			}
+
+			uri = end + 1;
 		}
 	}
 }
@@ -1587,7 +1573,7 @@ static ssize_t read_status_flags(struct bt_conn *conn, const struct bt_gatt_attr
 				 uint16_t len, uint16_t offset)
 {
 	const struct tbs_inst *inst = BT_AUDIO_CHRC_USER_DATA(attr);
-	const uint16_t status_flags_le = sys_cpu_to_le16(inst->optional_opcodes);
+	const uint16_t status_flags_le = sys_cpu_to_le16(inst->status_flags);
 
 	LOG_DBG("Index %u: status_flags 0x%04x", inst_index(inst), inst->status_flags);
 
@@ -1985,7 +1971,7 @@ static void notify_app(struct bt_conn *conn, struct tbs_inst *inst, uint16_t len
 		}
 		break;
 	case BT_TBS_CALL_OPCODE_ORIGINATE: {
-		char uri[CONFIG_BT_TBS_MAX_URI_LENGTH + 1];
+		char uri[CONFIG_BT_TBS_MAX_URI_LENGTH + sizeof((char)'\0')];
 		const uint16_t uri_len = len - sizeof(ccp->originate);
 		bool remote_party_alerted = false;
 		struct bt_tbs_call *call;
@@ -2621,6 +2607,47 @@ static int tbs_service_inst_register(const struct bt_tbs_register_param *param)
 	return -ENOMEM;
 }
 
+static bool valid_uci(const char *uci)
+{
+	size_t uci_len;
+
+	if (uci == NULL) {
+		LOG_DBG("uci is NULL");
+		return false;
+	}
+
+	uci_len = strlen(uci);
+	if (uci_len >= BT_TBS_MAX_UCI_SIZE) {
+		LOG_DBG("Invalid uci of length %zu >= BT_TBS_MAX_UCI_SIZE (%u)", uci_len,
+			BT_TBS_MAX_UCI_SIZE);
+
+		return false;
+	}
+
+	return true;
+}
+
+static bool valid_uri_schemes_list(const char *uri_scheme_list)
+{
+	size_t uri_scheme_list_len;
+
+	if (uri_scheme_list == NULL) {
+		LOG_DBG("uri_scheme_list is NULL");
+		return false;
+	}
+
+	uri_scheme_list_len = strlen(uri_scheme_list);
+	if (uri_scheme_list_len > CONFIG_BT_TBS_MAX_SCHEME_LIST_LENGTH) {
+		LOG_DBG("Invalid uri_scheme_list of length %zu > "
+			"CONFIG_BT_TBS_MAX_SCHEME_LIST_LENGTH (%d)",
+			uri_scheme_list_len, CONFIG_BT_TBS_MAX_SCHEME_LIST_LENGTH);
+
+		return false;
+	}
+
+	return true;
+}
+
 static bool valid_register_param(const struct bt_tbs_register_param *param)
 {
 	size_t str_len;
@@ -2646,15 +2673,11 @@ static bool valid_register_param(const struct bt_tbs_register_param *param)
 		return false;
 	}
 
-	if (param->uci == NULL) {
-		LOG_DBG("uci is NULL");
-
+	if (!valid_uci(param->uci)) {
 		return false;
 	}
 
-	if (param->uri_schemes_supported == NULL) {
-		LOG_DBG("uri_schemes_supported is NULL");
-
+	if (!valid_uri_schemes_list(param->uri_schemes_supported)) {
 		return false;
 	}
 
@@ -3212,14 +3235,9 @@ int bt_tbs_remote_incoming(uint8_t bearer_index, const char *to, const char *fro
 	} else if (!bt_tbs_valid_uri((uint8_t *)to, strlen(to))) {
 		LOG_DBG("Invalid \"to\" URI: %s", to);
 		return -EINVAL;
-	} else if (!bt_tbs_valid_uri((uint8_t *)from, strlen(from))) {
+	} else if (!bt_tbs_valid_uri((const uint8_t *)from, strlen(from))) {
 		LOG_DBG("Invalid \"from\" URI: %s", from);
 		return -EINVAL;
-	}
-
-	call = call_alloc(inst, BT_TBS_CALL_STATE_INCOMING, (uint8_t *)from, strlen(from));
-	if (call == NULL) {
-		return -ENOMEM;
 	}
 
 	err = k_mutex_lock(&tbs_mutex, K_NO_WAIT);
@@ -3227,6 +3245,15 @@ int bt_tbs_remote_incoming(uint8_t bearer_index, const char *to, const char *fro
 		LOG_DBG("Failed to lock mutex");
 		return -EBUSY;
 	}
+
+	call = call_alloc(inst, BT_TBS_CALL_STATE_INCOMING, (const uint8_t *)from, strlen(from));
+	if (call == NULL) {
+		err = k_mutex_unlock(&tbs_mutex);
+		__ASSERT(err == 0, "Failed to unlock mutex: %d", err);
+
+		return -ENOMEM;
+	}
+
 	BT_TBS_CALL_FLAG_SET_INCOMING(call->flags);
 
 	/* Notify TBS*/
@@ -3255,7 +3282,7 @@ int bt_tbs_set_bearer_provider_name(uint8_t bearer_index, const char *name)
 	const size_t len = strlen(name);
 	int err;
 
-	if (len >= CONFIG_BT_TBS_MAX_PROVIDER_NAME_LENGTH || len == 0U) {
+	if (len > CONFIG_BT_TBS_MAX_PROVIDER_NAME_LENGTH || len == 0U) {
 		return -EINVAL;
 	} else if (inst == NULL) {
 		return -EINVAL;
@@ -3384,7 +3411,6 @@ int bt_tbs_set_status_flags(uint8_t bearer_index, uint16_t status_flags)
 int bt_tbs_set_uri_scheme_list(uint8_t bearer_index, const char *uri_scheme_list)
 {
 	struct tbs_inst *inst = inst_lookup_index(bearer_index);
-	size_t uri_scheme_list_len;
 	int err;
 
 	if (inst == NULL) {
@@ -3392,18 +3418,8 @@ int bt_tbs_set_uri_scheme_list(uint8_t bearer_index, const char *uri_scheme_list
 		return -EINVAL;
 	}
 
-	if (uri_scheme_list == NULL) {
-		LOG_DBG("uri_scheme_list is NULL");
-
+	if (!valid_uri_schemes_list(uri_scheme_list)) {
 		return -EINVAL;
-	}
-
-	uri_scheme_list_len = strlen(uri_scheme_list);
-	if (uri_scheme_list_len >= sizeof(inst->uri_scheme_list)) {
-		LOG_DBG("Cannot store uri_scheme_list of size %zu in buffer of size %zu",
-			uri_scheme_list_len, sizeof(inst->uri_scheme_list));
-
-		return -ENOMEM;
 	}
 
 	err = k_mutex_lock(&tbs_mutex, K_NO_WAIT);
@@ -3417,10 +3433,9 @@ int bt_tbs_set_uri_scheme_list(uint8_t bearer_index, const char *uri_scheme_list
 		LOG_DBG("URI scheme \"%s\" was identical to existing for %p", uri_scheme_list,
 			inst);
 	} else {
-
 		/* Store final result */
-		(void)memcpy(inst->uri_scheme_list, uri_scheme_list, uri_scheme_list_len);
-		inst->uri_scheme_list[uri_scheme_list_len] = '\0';
+		(void)utf8_lcpy(inst->uri_scheme_list, uri_scheme_list,
+				sizeof(inst->uri_scheme_list));
 
 		set_value_changed(inst, set_bearer_uri_schemes_supported_list_changed_cb,
 				  BT_UUID_TBS_URI_LIST);

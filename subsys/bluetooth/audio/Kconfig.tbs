@@ -10,7 +10,7 @@ if BT_AUDIO
 
 #####################  Telephone Bearer Service #####################
 
-config BT_TBS
+menuconfig BT_TBS
 	bool "Telephone Bearer Service Support"
 	depends on BT_GATT_DYNAMIC_DB
 	depends on BT_SMP
@@ -22,7 +22,7 @@ config BT_TBS
 if BT_TBS
 
 config BT_TBS_MAX_CALLS
-	int "Telephone Bearer Service Maximum Number Of Calls Supported"
+	int "Maximum number of calls supported"
 	default 3
 	range 1 16
 	help
@@ -40,7 +40,7 @@ config BT_TBS_MAX_SCHEME_LIST_LENGTH
 	default 30
 	range 1 512
 	help
-	  Sets the maximum length of the URI scheme list.
+	  Sets the maximum length of the URI scheme list in octets (without NULL terminator).
 
 config BT_TBS_LOCK_TIMEOUT
 	int "Milliseconds of timeout when handling concurrent operations"

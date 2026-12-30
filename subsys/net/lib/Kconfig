@@ -41,7 +41,11 @@ source "subsys/net/lib/ocpp/Kconfig"
 
 source "subsys/net/lib/quic/Kconfig"
 
+source "subsys/net/lib/snmp/Kconfig"
+
 source "subsys/net/lib/stun/Kconfig"
+
+source "subsys/net/lib/turn/Kconfig"
 
 endmenu
 

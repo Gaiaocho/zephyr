@@ -70,6 +70,7 @@ LOG_MODULE_REGISTER(net_core, CONFIG_NET_CORE_LOG_LEVEL);
 #include "tcp_internal.h"
 
 #include "net_stats.h"
+#include "gro.h"
 
 #include "../l2/ethernet/arp.h"
 
@@ -93,7 +94,25 @@ static bool l2_passed_non_ip(const struct net_l2 *l2, uint8_t family)
 #endif
 }
 
-static inline enum net_verdict process_data(struct net_pkt *pkt)
+/* Pass a packet that the L2 has processed to the IP layer of its version */
+static enum net_verdict ip_input(struct net_pkt *pkt)
+{
+	/* IP version and header length. */
+	uint8_t vtc_vhl = NET_IPV6_HDR(pkt)->vtc & 0xf0;
+
+	if (IS_ENABLED(CONFIG_NET_IPV6) && vtc_vhl == 0x60) {
+		return net_ipv6_input(pkt);
+	} else if (IS_ENABLED(CONFIG_NET_IPV4) && vtc_vhl == 0x40) {
+		return net_ipv4_input(pkt);
+	}
+
+	NET_DBG("Unknown IP family packet (0x%x)", NET_IPV6_HDR(pkt)->vtc & 0xf0);
+	net_stats_update_ip_errors_protoerr(net_pkt_iface(pkt));
+	net_stats_update_ip_errors_vhlerr(net_pkt_iface(pkt));
+	return NET_DROP;
+}
+
+static inline enum net_verdict process_data(struct net_pkt *pkt, struct net_gro *gro)
 {
 	const struct net_l2 *l2 = NULL;
 
@@ -146,19 +165,12 @@ static inline enum net_verdict process_data(struct net_pkt *pkt)
 
 	if (IS_ENABLED(CONFIG_NET_IP) && (family == NET_AF_INET || family == NET_AF_INET6 ||
 					  family == NET_AF_UNSPEC || family == NET_AF_PACKET)) {
-		/* IP version and header length. */
-		uint8_t vtc_vhl = NET_IPV6_HDR(pkt)->vtc & 0xf0;
-
-		if (IS_ENABLED(CONFIG_NET_IPV6) && vtc_vhl == 0x60) {
-			return net_ipv6_input(pkt);
-		} else if (IS_ENABLED(CONFIG_NET_IPV4) && vtc_vhl == 0x40) {
-			return net_ipv4_input(pkt);
+		if (gro != NULL && net_gro_receive(gro, pkt)) {
+			/* Held back to be merged, or merged already */
+			return NET_OK;
 		}
 
-		NET_DBG("Unknown IP family packet (0x%x)", NET_IPV6_HDR(pkt)->vtc & 0xf0);
-		net_stats_update_ip_errors_protoerr(net_pkt_iface(pkt));
-		net_stats_update_ip_errors_vhlerr(net_pkt_iface(pkt));
-		return NET_DROP;
+		return ip_input(pkt);
 	} else if (IS_ENABLED(CONFIG_NET_SOCKETS_CAN) && family == NET_AF_CAN) {
 		return net_canbus_socket_input(pkt);
 	}
@@ -167,24 +179,18 @@ static inline enum net_verdict process_data(struct net_pkt *pkt)
 	return NET_DROP;
 }
 
-static void processing_data(struct net_pkt *pkt)
+static void processing_verdict(struct net_pkt *pkt, enum net_verdict verdict, struct net_gro *gro)
 {
-again:
-	switch (process_data(pkt)) {
-	case NET_CONTINUE:
-		if (IS_ENABLED(CONFIG_NET_L2_VIRTUAL)) {
-			/* If we have a tunneling packet, feed it back
-			 * to the stack in this case.
-			 */
-			goto again;
-		} else {
-			NET_DBG("Dropping pkt %p", pkt);
-			net_pkt_unref(pkt);
-		}
-		break;
+	/* If we have a tunneling packet, feed it back to the stack */
+	while (IS_ENABLED(CONFIG_NET_L2_VIRTUAL) && verdict == NET_CONTINUE) {
+		verdict = process_data(pkt, gro);
+	}
+
+	switch (verdict) {
 	case NET_OK:
 		NET_DBG("Consumed pkt %p", pkt);
 		break;
+	case NET_CONTINUE:
 	case NET_DROP:
 	default:
 		NET_DBG("Dropping pkt %p", pkt);
@@ -192,6 +198,23 @@ again:
 		break;
 	}
 }
+
+static void processing_data(struct net_pkt *pkt, struct net_gro *gro)
+{
+	processing_verdict(pkt, process_data(pkt, gro), gro);
+}
+
+#if defined(CONFIG_NET_GRO)
+void net_core_gro_ip_input(struct net_pkt *pkt)
+{
+	net_pkt_cursor_init(pkt);
+
+	/* Nothing is held back from a packet that a flush passes on, so
+	 * that the flush does not change the table it walks.
+	 */
+	processing_verdict(pkt, ip_input(pkt), NULL);
+}
+#endif /* CONFIG_NET_GRO */
 
 /* Things to setup after we are able to RX and TX */
 static void net_post_init(void)
@@ -370,12 +393,17 @@ static inline int check_ip(struct net_pkt *pkt)
 		}
 
 		/* If the destination address is our own, then route it
-		 * back to us.
+		 * back to us. The limited broadcast address is never our own.
+		 * The address lookup comes before the subnet broadcast check:
+		 * that check takes the interface lock, and it is necessary only
+		 * when the destination is one of our addresses.
 		 */
 		if (net_ipv4_is_addr_loopback_raw(NET_IPV4_HDR(pkt)->dst) ||
-		    (net_ipv4_is_addr_bcast_raw(net_pkt_iface(pkt),
-						NET_IPV4_HDR(pkt)->dst) == false &&
-		     net_ipv4_is_my_addr_raw(NET_IPV4_HDR(pkt)->dst))) {
+		    (!net_ipv4_addr_cmp_raw(NET_IPV4_HDR(pkt)->dst,
+					    net_ipv4_broadcast_address()->s4_addr) &&
+		     net_if_ipv4_addr_lookup_raw(NET_IPV4_HDR(pkt)->dst, NULL) != NULL &&
+		     net_ipv4_is_addr_bcast_raw(net_pkt_iface(pkt),
+						NET_IPV4_HDR(pkt)->dst) == false)) {
 			struct net_in_addr addr;
 
 			/* Swap the addresses so that in receiving side
@@ -625,7 +653,7 @@ err:
 	return ret;
 }
 
-static void net_rx(struct net_if *iface, struct net_pkt *pkt)
+static void net_rx(struct net_if *iface, struct net_pkt *pkt, struct net_gro *gro)
 {
 	/* Only walk the fragment chain to get the packet length if
 	 * someone is going to use it.
@@ -648,19 +676,24 @@ static void net_rx(struct net_if *iface, struct net_pkt *pkt)
 #endif
 	}
 
-	processing_data(pkt);
+	processing_data(pkt, gro);
 
 	net_print_statistics();
 	net_pkt_print();
 }
 
-void net_process_rx_packet(struct net_pkt *pkt)
+void net_process_rx_packet_gro(struct net_pkt *pkt, struct net_gro *gro)
 {
 	net_pkt_set_rx_stats_tick(pkt, k_cycle_get_32());
 
 	net_capture_pkt(net_pkt_iface(pkt), pkt);
 
-	net_rx(net_pkt_iface(pkt), pkt);
+	net_rx(net_pkt_iface(pkt), pkt, gro);
+}
+
+void net_process_rx_packet(struct net_pkt *pkt)
+{
+	net_process_rx_packet_gro(pkt, NULL);
 }
 
 static void net_queue_rx(struct net_if *iface, struct net_pkt *pkt)
@@ -694,6 +727,7 @@ drop:
 /* Called by driver when a packet has been received */
 int net_recv_data(struct net_if *iface, struct net_pkt *pkt)
 {
+	bool drop = false;
 	int ret;
 #if defined(CONFIG_NET_DSA)
 	if (net_if_l2(iface) == &NET_L2_GET_NAME(ETHERNET)) {
@@ -737,19 +771,30 @@ int net_recv_data(struct net_if *iface, struct net_pkt *pkt)
 
 	net_pkt_set_iface(pkt, iface);
 
-	if (!net_pkt_is_l2_processed(pkt) && net_eth_8021x_frame_blocked(iface, pkt)) {
-		/* The frame of a port that is not authorized does not enter the stack:
-		 * nothing gets it, not the packet capture nor the packet sockets either.
-		 * A packet that is looped back has no L2 header to tell from.
-		 */
-		NET_DBG("Port of iface %d not authorized, pkt %p dropped",
-			net_if_get_by_iface(iface), pkt);
-		net_pkt_unref(pkt);
-	} else if (!net_pkt_filter_recv_ok(pkt)) {
-		/* Silently drop the packet, but update the statistics in order
-		 * to be able to monitor filter activity.
-		 */
-		net_stats_update_filter_rx_drop(net_pkt_iface(pkt));
+	/* The checks below are for the frames of the L2 layer and look at their
+	 * link layer header. A packet that the L2 has processed already does not
+	 * have one: a looped back packet never had it, and the frames that a
+	 * reassembled packet came in have passed the checks before.
+	 */
+	if (!net_pkt_is_l2_processed(pkt)) {
+		if (net_eth_8021x_frame_blocked(iface, pkt)) {
+			/* The frame of a port that is not authorized does not enter
+			 * the stack: nothing gets it, not the packet capture nor the
+			 * packet sockets either.
+			 */
+			NET_DBG("Port of iface %d not authorized, pkt %p dropped",
+				net_if_get_by_iface(iface), pkt);
+			drop = true;
+		} else if (!net_pkt_filter_recv_ok(pkt)) {
+			/* Silently drop the packet, but update the statistics in
+			 * order to be able to monitor filter activity.
+			 */
+			net_stats_update_filter_rx_drop(net_pkt_iface(pkt));
+			drop = true;
+		}
+	}
+
+	if (drop) {
 		net_pkt_unref(pkt);
 	} else {
 		net_queue_rx(iface, pkt);

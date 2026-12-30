@@ -58,12 +58,14 @@ struct uart_litex_data {
  */
 static void uart_litex_poll_out(const struct device *dev, unsigned char c)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct uart_litex_device_config *config = dev->config;
 	/* wait for space */
-	while (sys_read8(config->txfull_addr)) {
+	while (sys_read32(config->txfull_addr)) {
 	}
 
-	sys_write8(c, config->rxtx_addr);
+	sys_write32(c, config->rxtx_addr);
 }
 
 /**
@@ -76,15 +78,17 @@ static void uart_litex_poll_out(const struct device *dev, unsigned char c)
  */
 static int uart_litex_poll_in(const struct device *dev, unsigned char *c)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct uart_litex_device_config *config = dev->config;
 
-	if (!sys_read8(config->rxempty_addr)) {
-		*c = sys_read8(config->rxtx_addr);
+	if (!sys_read32(config->rxempty_addr)) {
+		*c = sys_read32(config->rxtx_addr);
 #ifndef USES_RX_FIFO_RX_WE
 		/* refresh UART_RXEMPTY by writing UART_EV_RX
 		 * to UART_EV_PENDING
 		 */
-		sys_write8(UART_EV_RX, config->ev_pending_addr);
+		sys_write32(UART_EV_RX, config->ev_pending_addr);
 #endif
 		return 0;
 	}
@@ -100,11 +104,11 @@ static int uart_litex_poll_in(const struct device *dev, unsigned char *c)
  */
 static void uart_litex_irq_tx_enable(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct uart_litex_device_config *config = dev->config;
 
-	uint8_t enable = sys_read8(config->ev_enable_addr);
-
-	sys_write8(enable | UART_EV_TX, config->ev_enable_addr);
+	sys_set_bits(config->ev_enable_addr, UART_EV_TX);
 }
 
 /**
@@ -114,11 +118,11 @@ static void uart_litex_irq_tx_enable(const struct device *dev)
  */
 static void uart_litex_irq_tx_disable(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct uart_litex_device_config *config = dev->config;
 
-	uint8_t enable = sys_read8(config->ev_enable_addr);
-
-	sys_write8(enable & ~(UART_EV_TX), config->ev_enable_addr);
+	sys_clear_bits(config->ev_enable_addr, UART_EV_TX);
 }
 
 /**
@@ -128,11 +132,11 @@ static void uart_litex_irq_tx_disable(const struct device *dev)
  */
 static void uart_litex_irq_rx_enable(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct uart_litex_device_config *config = dev->config;
 
-	uint8_t enable = sys_read8(config->ev_enable_addr);
-
-	sys_write8(enable | UART_EV_RX, config->ev_enable_addr);
+	sys_set_bits(config->ev_enable_addr, UART_EV_RX);
 }
 
 /**
@@ -142,11 +146,11 @@ static void uart_litex_irq_rx_enable(const struct device *dev)
  */
 static void uart_litex_irq_rx_disable(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct uart_litex_device_config *config = dev->config;
 
-	uint8_t enable = sys_read8(config->ev_enable_addr);
-
-	sys_write8(enable & ~(UART_EV_RX), config->ev_enable_addr);
+	sys_clear_bits(config->ev_enable_addr, UART_EV_RX);
 }
 
 /**
@@ -158,9 +162,11 @@ static void uart_litex_irq_rx_disable(const struct device *dev)
  */
 static int uart_litex_irq_tx_ready(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct uart_litex_device_config *config = dev->config;
 
-	uint8_t val = sys_read8(config->txfull_addr);
+	uint8_t val = sys_read32(config->txfull_addr);
 
 	return !val;
 }
@@ -174,10 +180,12 @@ static int uart_litex_irq_tx_ready(const struct device *dev)
  */
 static int uart_litex_irq_rx_ready(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct uart_litex_device_config *config = dev->config;
 	uint8_t pending;
 
-	pending = sys_read8(config->ev_pending_addr);
+	pending = sys_read32(config->ev_pending_addr);
 
 	return (pending & UART_EV_RX) > 0;
 }
@@ -194,11 +202,13 @@ static int uart_litex_irq_rx_ready(const struct device *dev)
 static int uart_litex_fifo_fill(const struct device *dev,
 				const uint8_t *tx_data, int size)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct uart_litex_device_config *config = dev->config;
 	int i;
 
-	for (i = 0; i < size && !sys_read8(config->txfull_addr); i++) {
-		sys_write8(tx_data[i], config->rxtx_addr);
+	for (i = 0; i < size && !sys_read32(config->txfull_addr); i++) {
+		sys_write32(tx_data[i], config->rxtx_addr);
 	}
 
 	return i;
@@ -216,16 +226,18 @@ static int uart_litex_fifo_fill(const struct device *dev,
 static int uart_litex_fifo_read(const struct device *dev,
 				uint8_t *rx_data, const int size)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct uart_litex_device_config *config = dev->config;
 	int i;
 
-	for (i = 0; i < size && !sys_read8(config->rxempty_addr); i++) {
-		rx_data[i] = sys_read8(config->rxtx_addr);
+	for (i = 0; i < size && !sys_read32(config->rxempty_addr); i++) {
+		rx_data[i] = sys_read32(config->rxtx_addr);
 #ifndef USES_RX_FIFO_RX_WE
 		/* refresh UART_RXEMPTY by writing UART_EV_RX
 		 * to UART_EV_PENDING
 		 */
-		sys_write8(UART_EV_RX, config->ev_pending_addr);
+		sys_write32(UART_EV_RX, config->ev_pending_addr);
 #endif
 	}
 
@@ -246,11 +258,13 @@ static void uart_litex_irq_err(const struct device *dev)
  */
 static int uart_litex_irq_is_pending(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct uart_litex_device_config *config = dev->config;
 	uint8_t pending;
 
-	pending = sys_read8(config->ev_pending_addr);
-	pending &= sys_read8(config->ev_enable_addr);
+	pending = sys_read32(config->ev_pending_addr);
+	pending &= sys_read32(config->ev_enable_addr);
 	pending &= UART_EV_RX | UART_EV_TX;
 
 	return pending > 0;
@@ -266,6 +280,8 @@ static void uart_litex_irq_callback_set(const struct device *dev,
 					uart_irq_callback_user_data_t cb,
 					void *cb_data)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct uart_litex_data *data = dev->data;
 
 	data->callback = cb;
@@ -274,6 +290,8 @@ static void uart_litex_irq_callback_set(const struct device *dev,
 
 static void uart_litex_irq_handler(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	struct uart_litex_data *data = dev->data;
 	unsigned int key = irq_lock();
 
@@ -307,9 +325,11 @@ static DEVICE_API(uart, uart_litex_driver_api) = {
 
 static int uart_litex_init(const struct device *dev)
 {
+	DEVICE_DT_INST_ASSUME_ANY(dev);
+
 	const struct uart_litex_device_config *config = dev->config;
 
-	sys_write8(0, config->ev_enable_addr);
+	sys_write32(0, config->ev_enable_addr);
 
 #ifdef CONFIG_UART_INTERRUPT_DRIVEN
 	config->config_func(dev);

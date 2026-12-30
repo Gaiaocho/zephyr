@@ -48,9 +48,6 @@ ZASSERT_MODULE(DEFAULT);
 				     struct bt_l2cap_le_chan, rtx_work)
 #define CHAN_RX(_w) CONTAINER_OF(_w, struct bt_l2cap_le_chan, rx_work)
 
-#define L2CAP_LE_MIN_MTU		23
-#define L2CAP_LE_MIN_MPS		23
-
 #define L2CAP_LE_MAX_CREDITS		(BT_BUF_ACL_RX_COUNT - 1)
 
 #define L2CAP_LE_CID_FIXED_START 0x0001
@@ -1751,6 +1748,25 @@ static uint16_t l2cap_check_security(struct bt_conn *conn,
 		return BT_L2CAP_LE_SUCCESS;
 	}
 
+	/* Core 7.0 Vol 3 Part C 10.3.3: a TAK meets a requirement only where the profile
+	 * permits it.
+	 */
+	if (bt_conn_le_non_paired(conn) && server->sec_level > BT_SECURITY_L1) {
+		if (!bt_conn_le_tak_encrypted(conn)) {
+			return BT_L2CAP_LE_ERR_ENCRYPTION;
+		}
+
+		if (server->tak) {
+			return BT_L2CAP_LE_SUCCESS;
+		}
+
+		if (server->sec_level > BT_SECURITY_L2) {
+			return BT_L2CAP_LE_ERR_AUTHENTICATION;
+		}
+
+		return BT_L2CAP_LE_ERR_ENCRYPTION;
+	}
+
 	if (conn->sec_level >= server->sec_level) {
 		return BT_L2CAP_LE_SUCCESS;
 	}
@@ -1835,8 +1851,8 @@ static void le_conn_req(struct bt_l2cap *l2cap, uint8_t ident,
 	/* Validate parameters. Requirements are from Core Spec v6.0, Vol 3.A.4.22. Valid credit
 	 * range is from 0 to UINT16_MAX, thus no credit validation is needed.
 	 */
-	if (!IN_RANGE(mtu, L2CAP_LE_MIN_MTU, BT_L2CAP_MAX_MTU) ||
-	    !IN_RANGE(mps, L2CAP_LE_MIN_MPS, BT_L2CAP_MAX_MPS)) {
+	if (!IN_RANGE(mtu, BT_L2CAP_LE_MIN_MTU, BT_L2CAP_MAX_MTU) ||
+	    !IN_RANGE(mps, BT_L2CAP_LE_MIN_MPS, BT_L2CAP_MAX_MPS)) {
 		LOG_ERR("Invalid le conn req params: mtu %u mps %u", mtu, mps);
 		result = BT_L2CAP_LE_ERR_UNACCEPT_PARAMS;
 		goto rsp;
@@ -2182,10 +2198,12 @@ static void le_disconn_req(struct bt_l2cap *l2cap, uint8_t ident,
 			   struct net_buf *buf)
 {
 	struct bt_conn *conn = l2cap->chan.chan.conn;
-	struct bt_l2cap_le_chan *chan;
+	struct bt_l2cap_le_chan *chan = NULL;
 	struct bt_l2cap_disconn_req *req = (void *)buf->data;
 	struct bt_l2cap_disconn_rsp *rsp;
+	struct bt_l2cap_chan *ch = NULL;
 	uint16_t dcid;
+	uint16_t scid;
 
 	if (buf->len != sizeof(*req)) {
 		LOG_ERR("Invalid LE conn req packet size (%u != %zu)",
@@ -2194,18 +2212,47 @@ static void le_disconn_req(struct bt_l2cap *l2cap, uint8_t ident,
 	}
 
 	dcid = sys_le16_to_cpu(req->dcid);
+	scid = sys_le16_to_cpu(req->scid);
 
-	LOG_DBG("dcid 0x%04x scid 0x%04x", dcid, sys_le16_to_cpu(req->scid));
+	LOG_DBG("dcid 0x%04x scid 0x%04x", dcid, scid);
 
-	chan = l2cap_remove_rx_cid(conn, dcid);
-	if (!chan) {
+	/* Lookup, CID checks and removal see one state of the channel list,
+	 * whatever thread adds or removes channels meanwhile
+	 */
+	bt_dev_lock();
+
+	/* Fixed channels are never disconnected */
+	if (L2CAP_LE_CID_IS_DYN(dcid)) {
+		ch = bt_l2cap_le_lookup_rx_cid(conn, dcid);
+	}
+
+	/* The source CID must be the peer's endpoint of the channel, which a
+	 * fixed CID never is
+	 */
+	if ((ch != NULL) && L2CAP_LE_CID_IS_DYN(scid) && (BT_L2CAP_LE_CHAN(ch)->tx.cid == scid)) {
+		chan = BT_L2CAP_LE_CHAN(ch);
+		bt_l2cap_chan_remove(conn, ch);
+	}
+
+	bt_dev_unlock();
+
+	if (ch == NULL) {
 		struct bt_l2cap_cmd_reject_cid_data data;
 
-		data.scid = req->scid;
-		data.dcid = req->dcid;
+		/* Local endpoint first, which is the destination of the request */
+		data.scid = req->dcid;
+		data.dcid = req->scid;
 
 		l2cap_send_reject(conn, ident, BT_L2CAP_REJ_INVALID_CID, &data,
 				  sizeof(data));
+		return;
+	}
+
+	if (chan == NULL) {
+		/* The destination CID names a channel and the source CID does
+		 * not: the request is silently discarded
+		 */
+		LOG_WRN("scid 0x%04x is not the remote endpoint of dcid 0x%04x", scid, dcid);
 		return;
 	}
 
@@ -2482,8 +2529,8 @@ static void le_conn_rsp(struct bt_l2cap *l2cap, uint8_t ident,
 		 * validation is needed.
 		 */
 		if ((!L2CAP_LE_CID_IS_DYN(dcid) ||
-		     !IN_RANGE(mtu, L2CAP_LE_MIN_MTU, BT_L2CAP_MAX_MTU) ||
-		     !IN_RANGE(mps, L2CAP_LE_MIN_MPS, BT_L2CAP_MAX_MPS))) {
+		     !IN_RANGE(mtu, BT_L2CAP_LE_MIN_MTU, BT_L2CAP_MAX_MTU) ||
+		     !IN_RANGE(mps, BT_L2CAP_LE_MIN_MPS, BT_L2CAP_MAX_MPS))) {
 			LOG_WRN("Invalid conn rsp params: dcid 0x%04x mtu %u mps %u. "
 				"Disconnecting.",
 				dcid, mtu, mps);

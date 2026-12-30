@@ -62,6 +62,7 @@
 / {
 	chosen {
 		zephyr,crc = &crc;
+		zephyr,crypto-hash = &hash;
 		zephyr,entropy = &rng;
 		zephyr,flash-controller = &flash;
 		st,lptim-stdby-timer = &rtc;
@@ -339,7 +340,7 @@
 		};
 
 		pinctrl: pin-controller@42020000 {
-			compatible = "st,stm32-pinctrl";
+			compatible = "st,stm32wba-pinctrl", "st,stm32-pinctrl";
 			reg = <0x42020000 0x2000>;
 			ranges;
 			#address-cells = <1>;

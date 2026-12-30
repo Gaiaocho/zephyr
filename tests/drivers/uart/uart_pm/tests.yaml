@@ -18,20 +18,24 @@ common:
     - nrf7120dk/nrf7120/cpuapp
     - nrf7120dk/nrf7120e/cpuapp
     - nrf7120dk/nrf7120/cpuapp/ns
+    - nrf7120dk/nrf7120e/cpuapp/ns
     - ophelia4ev/nrf54l15/cpuapp
   harness_config:
     fixture: gpio_loopback
-  depends_on: gpio
-  integration_platforms:
-    - nrf52840dk/nrf52840
 tests:
   drivers.uart.pm:
+    depends_on: gpio
+    integration_platforms:
+      - nrf52840dk/nrf52840
     extra_configs:
       - CONFIG_UART_INTERRUPT_DRIVEN=n
       - CONFIG_UART_ASYNC_API=n
       - CONFIG_UART_0_ENHANCED_POLL_OUT=n
 
   drivers.uart.pm.no_rxpin:
+    depends_on: gpio
+    integration_platforms:
+      - nrf52840dk/nrf52840
     extra_configs:
       - CONFIG_UART_INTERRUPT_DRIVEN=n
       - CONFIG_UART_ASYNC_API=n
@@ -53,6 +57,9 @@ tests:
       - ophelia4ev/nrf54l15/cpuapp
 
   drivers.uart.pm.enhanced_poll:
+    depends_on: gpio
+    integration_platforms:
+      - nrf52840dk/nrf52840
     extra_configs:
       - CONFIG_UART_INTERRUPT_DRIVEN=n
       - CONFIG_UART_ASYNC_API=n
@@ -69,6 +76,9 @@ tests:
       - ophelia4ev/nrf54l15/cpuapp
 
   drivers.uart.pm.int_driven:
+    depends_on: gpio
+    integration_platforms:
+      - nrf52840dk/nrf52840
     extra_configs:
       - CONFIG_UART_INTERRUPT_DRIVEN=y
       - CONFIG_UART_0_INTERRUPT_DRIVEN=y
@@ -76,6 +86,9 @@ tests:
       - CONFIG_UART_0_ENHANCED_POLL_OUT=n
 
   drivers.uart.pm.int_driven.enhanced_poll:
+    depends_on: gpio
+    integration_platforms:
+      - nrf52840dk/nrf52840
     extra_configs:
       - CONFIG_UART_INTERRUPT_DRIVEN=y
       - CONFIG_UART_0_INTERRUPT_DRIVEN=y
@@ -90,6 +103,9 @@ tests:
       - ophelia4ev/nrf54l15/cpuapp
 
   drivers.uart.pm.async:
+    depends_on: gpio
+    integration_platforms:
+      - nrf52840dk/nrf52840
     extra_configs:
       - CONFIG_UART_INTERRUPT_DRIVEN=n
       - CONFIG_UART_ASYNC_API=y
@@ -97,6 +113,9 @@ tests:
       - CONFIG_UART_0_ENHANCED_POLL_OUT=n
 
   drivers.uart.pm.async.enhanced_poll:
+    depends_on: gpio
+    integration_platforms:
+      - nrf52840dk/nrf52840
     extra_configs:
       - CONFIG_UART_INTERRUPT_DRIVEN=n
       - CONFIG_UART_ASYNC_API=y
@@ -114,21 +133,35 @@ tests:
       - ophelia4ev/nrf54l15/cpuapp
 
   drivers.uart.pm.generic:
-    filter: dt_label_compat_enabled("dut", "infineon,uart")
-    platform_allow:
+    filter: >-
+      dt_label_compat_enabled("dut", "infineon,scb-uart") or
+      dt_label_compat_enabled("dut", "nxp,lpuart")
+    platform_allow: &generic_platforms
       - kit_psc3m5_evk
-    integration_platforms:
-      - kit_psc3m5_evk
+      - frdm_mcxa153/mcxa153
+      - frdm_mcxa156/mcxa156
+      - frdm_mcxa266/mcxa266
+      - frdm_mcxa287/mcxa287
+      - frdm_mcxa344/mcxa344
+      - frdm_mcxa346/mcxa346
+      - frdm_mcxa366/mcxa366
+      - frdm_mcxa577/mcxa577
+      - frdm_mcxn236/mcxn236
+      - frdm_mcxn947/mcxn947/cpu0
+      - mcx_n5xx_evk/mcxn547/cpu0
+      - mcx_n9xx_evk/mcxn947/cpu0
+      - mr_mcxn_t1/mcxn947/cpu0
+    integration_platforms: *generic_platforms
     extra_configs:
       - CONFIG_UART_INTERRUPT_DRIVEN=n
       - CONFIG_UART_ASYNC_API=n
 
   drivers.uart.pm.generic.int_driven:
-    filter: dt_label_compat_enabled("dut", "infineon,uart")
-    platform_allow:
-      - kit_psc3m5_evk
-    integration_platforms:
-      - kit_psc3m5_evk
+    filter: >-
+      dt_label_compat_enabled("dut", "infineon,scb-uart") or
+      dt_label_compat_enabled("dut", "nxp,lpuart")
+    platform_allow: *generic_platforms
+    integration_platforms: *generic_platforms
     extra_configs:
       - CONFIG_UART_INTERRUPT_DRIVEN=y
       - CONFIG_UART_ASYNC_API=n

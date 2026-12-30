@@ -43,6 +43,7 @@ static int sdio_send_ocr(struct sd_card *card, uint32_t ocr)
 				/* Just probing card, likely not SDIO */
 				return SD_NOT_SDIO;
 			}
+			LOG_ERR("SDIO CMD5 (ocr=0x%08x) sdhc_request failed: %d", ocr, ret);
 			return ret;
 		}
 		if (ocr == 0) {
@@ -51,6 +52,10 @@ static int sdio_send_ocr(struct sd_card *card, uint32_t ocr)
 				>> SDIO_OCR_IO_NUMBER_SHIFT;
 			if ((card->num_io == 0) ||
 				((cmd.response[0] & SDIO_IO_OCR_MASK) == 0)) {
+				LOG_DBG("SDIO probe CMD5 resp invalid: 0x%08x "
+					"(num_io=%u, ocr_mask=0x%08x)",
+					cmd.response[0], card->num_io,
+					cmd.response[0] & SDIO_IO_OCR_MASK);
 				if (cmd.response[0] & SDIO_OCR_MEM_PRESENT_FLAG) {
 					/* Card is not an SDIO card */
 					return SD_NOT_SDIO;
@@ -58,9 +63,10 @@ static int sdio_send_ocr(struct sd_card *card, uint32_t ocr)
 				/* Card is not a supported SD device */
 				return -ENOTSUP;
 			}
-			/* Card has IO present, return zero to
-			 * indicate SDIO card
-			 */
+			/* Save probed OCR and return zero to indicate SDIO card */
+			card->ocr = cmd.response[0U];
+			LOG_DBG("SDIO probe CMD5 resp: 0x%08x (num_io=%u, ocr_mask=0x%08x)",
+				cmd.response[0], card->num_io, cmd.response[0] & SDIO_IO_OCR_MASK);
 			return 0;
 		}
 		/* Check to see if card is busy with power up */
@@ -72,7 +78,7 @@ static int sdio_send_ocr(struct sd_card *card, uint32_t ocr)
 	}
 	if (retries >= CONFIG_SD_OCR_RETRY_COUNT) {
 		/* OCR timed out */
-		LOG_ERR("Card never left busy state");
+		LOG_ERR("Card never left busy state (last resp: 0x%08x)", cmd.response[0]);
 		return -ETIMEDOUT;
 	}
 	LOG_DBG("SDIO responded to CMD5 after %d attempts", retries);
@@ -237,6 +243,7 @@ static int sdio_read_cccr(struct sd_card *card)
 {
 	int ret;
 	uint8_t data;
+	uint8_t uhs_data;
 	uint32_t cccr_ver;
 
 	ret = sdio_io_rw_direct(card, SDIO_IO_READ, SDIO_FUNC_NUM_0,
@@ -282,28 +289,28 @@ static int sdio_read_cccr(struct sd_card *card)
 			card->cccr_flags |= SDIO_SUPPORT_HS;
 		}
 	}
-	if (cccr_ver >= SDIO_CCCR_CCCR_REV_3_00 &&
-		(card->flags & SD_1800MV_FLAG)) {
+	if (IS_ENABLED(CONFIG_SD_UHS_PROTOCOL) && cccr_ver >= SDIO_CCCR_CCCR_REV_3_00 &&
+	    (card->flags & SD_1800MV_FLAG)) {
 		/* Read UHS properties */
-		ret = sdio_io_rw_direct(card, SDIO_IO_READ, SDIO_FUNC_NUM_0,
-			SDIO_CCCR_UHS, 0, &data);
+		ret = sdio_io_rw_direct(card, SDIO_IO_READ, SDIO_FUNC_NUM_0, SDIO_CCCR_UHS, 0,
+					&uhs_data);
 		if (ret) {
 			return ret;
 		}
 		if (sdmmc_host_uhs(&card->host_props)) {
-			if (data & SDIO_CCCR_UHS_SDR50) {
+			if (uhs_data & SDIO_CCCR_UHS_SDR50) {
 				card->cccr_flags |= SDIO_SUPPORT_SDR50;
 			}
-			if (data & SDIO_CCCR_UHS_SDR104) {
+			if (uhs_data & SDIO_CCCR_UHS_SDR104) {
 				card->cccr_flags |= SDIO_SUPPORT_SDR104;
 			}
-			if (data & SDIO_CCCR_UHS_DDR50) {
+			if (uhs_data & SDIO_CCCR_UHS_DDR50) {
 				card->cccr_flags |= SDIO_SUPPORT_DDR50;
 			}
 		}
 
 		ret = sdio_io_rw_direct(card, SDIO_IO_READ, SDIO_FUNC_NUM_0,
-			SDIO_CCCR_DRIVE_STRENGTH, 0, &data);
+					SDIO_CCCR_DRIVE_STRENGTH, 0, &data);
 		if (ret) {
 			return ret;
 		}
@@ -317,6 +324,8 @@ static int sdio_read_cccr(struct sd_card *card)
 		if (data & SDIO_CCCR_DRIVE_STRENGTH_D) {
 			card->switch_caps.sd_drv_type |= SD_DRIVER_TYPE_D;
 		}
+		LOG_DBG("SDIO CCCR UHS: 0x%02x, Drive: 0x%02x, cccr_flags: 0x%08x", uhs_data, data,
+			card->cccr_flags);
 	}
 	return 0;
 }
@@ -514,7 +523,8 @@ static int sdio_set_bus_speed(struct sd_card *card)
 	case SD_TIMING_HIGH_SPEED:
 		bus_clock = card->switch_caps.hs_max_dtr;
 		target_speed = SDIO_CCCR_SPEED_SDR25;
-		timing = SDHC_TIMING_HS;
+		timing = (card->bus_io.signal_voltage == SD_VOL_1_8_V) ?
+			SDHC_TIMING_SDR25 : SDHC_TIMING_HS;
 		break;
 	case SD_TIMING_DEFAULT:
 		bus_clock = MHZ(25);
@@ -542,22 +552,27 @@ static int sdio_set_bus_speed(struct sd_card *card)
 		if (ret) {
 			return ret;
 		}
-	} while (((speed_reg & target_speed) != target_speed) && retries-- > 0);
-	if (retries == 0) {
-		/* Don't error out, as card can still work */
-		LOG_WRN("Could not set target SDIO speed");
-	} else {
-		/* Set card bus clock and timing */
-		card->bus_io.timing = timing;
-		card->bus_io.clock = bus_clock;
-		LOG_DBG("Setting bus clock to: %d", card->bus_io.clock);
-		ret = sdhc_set_io(card->sdhc, &card->bus_io);
-		if (ret) {
-			LOG_ERR("Failed to change host bus speed");
-			return ret;
-		}
+	} while ((((speed_reg & SDIO_CCCR_SPEED_MASK) >> SDIO_CCCR_SPEED_SHIFT) != target_speed) &&
+		 retries-- > 0);
+	if (retries < 0) {
+		LOG_WRN("Could not set target SDIO speed, using default speed");
+		bus_clock = MIN(card->host_props.f_max, SD_CLOCK_25MHZ);
+		timing = card->bus_io.signal_voltage == SD_VOL_1_8_V ?
+			 SDHC_TIMING_SDR12 : SDHC_TIMING_LEGACY;
 	}
-	return ret;
+	/* Apply the accepted speed or the default-speed fallback. */
+	card->bus_io.timing = timing;
+	card->bus_io.clock = bus_clock;
+	LOG_DBG("Setting bus clock to: %d", card->bus_io.clock);
+	ret = sdhc_set_io(card->sdhc, &card->bus_io);
+	if (ret) {
+		LOG_ERR("Failed to change host bus speed");
+		return ret;
+	}
+	if (retries < 0) {
+		card->card_speed = SD_TIMING_DEFAULT;
+	}
+	return 0;
 }
 
 /*
@@ -567,32 +582,64 @@ int sdio_card_init(struct sd_card *card)
 {
 	int ret;
 	uint32_t ocr_arg = 0U;
+	uint32_t host_ocr = 0U;
 	uint32_t cid[4] = {0};
 
-	/* Probe card with SDIO OCR CM5 */
+	/* Probe card with SDIO OCR CMD5 */
+	card->ocr = 0U;
 	ret = sdio_send_ocr(card, ocr_arg);
 	if (ret) {
 		return ret;
 	}
 	/* Card responded to CMD5, type is SDIO */
 	card->type = CARD_SDIO;
-	/* Set voltage window */
-	if (card->host_props.host_caps.vol_300_support) {
-		ocr_arg |= SD_OCR_VDD29_30FLAG;
+	/* Build host voltage window from capabilities */
+	if (card->host_props.host_caps.vol_330_support != 0U) {
+		host_ocr |= (SD_OCR_VDD32_33FLAG | SD_OCR_VDD33_34FLAG);
 	}
-	ocr_arg |= (SD_OCR_VDD32_33FLAG | SD_OCR_VDD33_34FLAG);
+	if (card->host_props.host_caps.vol_300_support != 0U) {
+		host_ocr |= (SD_OCR_VDD29_30FLAG | SD_OCR_VDD30_31FLAG);
+	}
+	/*
+	 * Start from the probed card OCR and mask to host-supported VDD
+	 * windows. When host_ocr == 0U (e.g., a fixed-1.8V host advertising no
+	 * 3.x VDD window), the probed card OCR window is retained unmodified
+	 * because SDIO OCR has no 1.8V VDD bit and sending a zero VDD mask is
+	 * treated as a probe.
+	 */
+	ocr_arg = card->ocr & SDIO_IO_OCR_MASK;
+	if (host_ocr != 0U) {
+		ocr_arg &= host_ocr;
+		if (ocr_arg == 0U) {
+			LOG_ERR("No common SDIO voltage window");
+			return -ENOTSUP;
+		}
+	}
 	if (IS_ENABLED(CONFIG_SDHC_SUPPORTS_NATIVE_MODE) &&
-		card->host_props.host_caps.vol_180_support) {
+	    card->host_props.host_caps.vol_180_support) {
 		/* See if the card also supports 1.8V */
 		ocr_arg |= SD_OCR_SWITCH_18_REQ_FLAG;
 	}
+	LOG_DBG("Sending SDIO OCR: arg=0x%08x", ocr_arg);
 	ret = sdio_send_ocr(card, ocr_arg);
 	if (ret) {
 		return ret;
 	}
-	if (card->ocr & SD_OCR_SWITCH_18_ACCEPT_FLAG) {
-		LOG_DBG("Card supports 1.8V signalling");
+	LOG_DBG("SDIO OCR resp: 0x%08x", card->ocr);
+	if (card->bus_io.signal_voltage == SD_VOL_1_8_V) {
+		/*
+		 * Per SDIO Simplified Specification Version 3.00, section 3.1.2:
+		 * If the bus is already operating at 1.8V, the card clears S18A
+		 * in its R4 response because no voltage switch is required.
+		 * Mark 1.8V signalling support directly.
+		 */
+		LOG_DBG("SDIO bus operating at 1.8V signalling");
 		card->flags |= SD_1800MV_FLAG;
+	} else if (card->ocr & SD_OCR_SWITCH_18_ACCEPT_FLAG) {
+		LOG_DBG("Card supports 1.8V signalling switch");
+		card->flags |= SD_1800MV_FLAG;
+	} else {
+		/* Card does not support 1.8V signalling */
 	}
 	/* Check OCR voltage window */
 	if (card->ocr & SD_OCR_VDD29_30FLAG) {
@@ -687,9 +734,9 @@ int sdio_card_init(struct sd_card *card)
 	if (ret) {
 		return ret;
 	}
-	if (card->card_speed == SD_TIMING_SDR50 ||
-		card->card_speed == SD_TIMING_SDR104) {
-		/* SDR104, SDR50, and DDR50 mode need tuning */
+	if (card->bus_io.timing == SDHC_TIMING_SDR50 ||
+		card->bus_io.timing == SDHC_TIMING_SDR104) {
+		/* Tune only the active SDR50 and SDR104 modes. */
 		ret = sdhc_execute_tuning(card->sdhc);
 		if (ret) {
 			LOG_ERR("SD tuning failed: %d", ret);
